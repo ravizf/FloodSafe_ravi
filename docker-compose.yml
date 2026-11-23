@@ -1,0 +1,59 @@
+# Optional local demonstration stack.
+#
+# This stack was NOT executed during the academic verification run.
+# Do not describe it as verified until `docker compose up --build` succeeds
+# on the target machine.
+#
+# All credentials below are local demonstration defaults. Override them in
+# your shell or a private Compose env file for any shared environment:
+#   $env:POSTGRES_PASSWORD = "..."
+#   $env:SECRET_KEY = "..."
+
+services:
+  db:
+    image: postgis/postgis:16-3.4
+    container_name: floodsafe-db
+    environment:
+      POSTGRES_DB: floodsafe
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    ports:
+      - "5432:5432"
+    volumes:
+      - floodsafe_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d floodsafe"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  backend:
+    build:
+      context: ./backend
+    container_name: floodsafe-api
+    environment:
+      DATABASE_URL: postgresql+psycopg2://postgres:${POSTGRES_PASSWORD:-postgres}@db:5432/floodsafe
+      # SECRET_KEY is intentionally required: copy .env.example to a private
+      # Compose env file and set a random value. The API rejects placeholders.
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY to a strong random value before starting the stack}
+      ENVIRONMENT: development
+      CORS_ORIGINS: http://localhost:5173,http://127.0.0.1:5173
+      SEED_ON_STARTUP: "false"
+      SQL_ECHO: "false"
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: ./frontend
+    container_name: floodsafe-web
+    ports:
+      - "5173:80"
+    depends_on:
+      - backend
+
+volumes:
+  floodsafe_pgdata:

@@ -1,0 +1,249 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    color-scheme: dark;
+    --navy-950: #040914;
+    --navy-900: #07101f;
+  }
+
+  html {
+    scroll-behavior: smooth;
+  }
+
+  body {
+    @apply bg-navy-950 text-slate-200 antialiased;
+    font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+    background-image:
+      linear-gradient(rgba(148, 163, 184, 0.022) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(148, 163, 184, 0.022) 1px, transparent 1px);
+    background-size: 44px 44px;
+    min-height: 100vh;
+  }
+
+  h1, h2, h3, h4 {
+    @apply tracking-tight;
+  }
+
+  ::selection {
+    @apply bg-cyan-500/30 text-white;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #1e3a5f #07101f;
+  }
+
+  *::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: #07101f;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background: #1e3a5f;
+    border-radius: 4px;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background: #2a4f7a;
+  }
+
+  input[type='date'],
+  input[type='datetime-local'] {
+    color-scheme: dark;
+  }
+}
+
+@layer components {
+  .panel-grid {
+    @apply grid gap-4;
+  }
+
+  .mono-label {
+    @apply font-mono text-[10px] uppercase tracking-[0.18em] text-slate-500;
+  }
+
+  .data-table {
+    @apply w-full border-collapse text-left text-xs;
+  }
+
+  .data-table thead th {
+    @apply border-b border-white/[0.07] px-3 py-2 text-[9px] font-semibold uppercase tracking-[0.14em] text-slate-500;
+  }
+
+  .data-table tbody td {
+    @apply border-b border-white/[0.04] px-3 py-2.5 text-slate-300;
+  }
+
+  .data-table tbody tr:hover {
+    @apply bg-white/[0.02];
+  }
+
+  .data-table tbody tr:last-child td {
+    @apply border-0;
+  }
+
+  .tech-chip {
+    @apply inline-flex items-center gap-1 rounded border border-white/[0.07] bg-white/[0.03] px-1.5 py-0.5 font-mono text-[9px] text-slate-400;
+  }
+}
+
+/* -------------------------------------------------------------- Leaflet GIS */
+.leaflet-container {
+  background: #040914 !important;
+  font-family: inherit !important;
+  outline: none;
+}
+
+.leaflet-control-attribution {
+  background: rgba(4, 9, 20, 0.8) !important;
+  color: #64748b !important;
+  font-size: 8px !important;
+}
+
+.leaflet-control-attribution a {
+  color: #0891b2 !important;
+}
+
+.leaflet-bar {
+  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+  background: #07101f !important;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4) !important;
+}
+
+.leaflet-bar a {
+  background: #07101f !important;
+  color: #94a3b8 !important;
+  border-bottom-color: rgba(255, 255, 255, 0.08) !important;
+}
+
+.leaflet-bar a:hover {
+  background: #0d1c32 !important;
+  color: #22d3ee !important;
+}
+
+.leaflet-popup-content-wrapper,
+.leaflet-popup-tip {
+  background: #0a1628 !important;
+  color: #e2e8f0 !important;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55) !important;
+}
+
+.leaflet-popup-content {
+  margin: 10px 12px !important;
+  font-size: 11px !important;
+  line-height: 1.5 !important;
+}
+
+.leaflet-popup-close-button {
+  color: #64748b !important;
+}
+
+.map-station-marker {
+  background: transparent !important;
+  border: none !important;
+}
+
+.station-pin {
+  position: relative;
+  display: flex;
+  height: 22px;
+  width: 22px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  border: 2px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 0 0 3px rgba(4, 9, 20, 0.6), 0 0 16px currentColor;
+}
+
+.station-pin::after {
+  content: '';
+  height: 6px;
+  width: 6px;
+  border-radius: 9999px;
+  background: #040914;
+}
+
+.station-pin.is-selected {
+  transform: scale(1.3);
+  box-shadow: 0 0 0 4px rgba(34, 211, 238, 0.2), 0 0 26px currentColor;
+}
+
+.map-shelter-marker {
+  background: transparent !important;
+  border: none !important;
+}
+
+.shelter-pin {
+  display: flex;
+  height: 20px;
+  width: 20px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  border: 1.5px solid #67e8f9;
+  background: #0e7490;
+  color: #ecfeff;
+  font-size: 10px;
+  font-weight: 800;
+  box-shadow: 0 0 12px rgba(34, 211, 238, 0.5);
+}
+
+.unit-pin {
+  display: flex;
+  height: 18px;
+  width: 18px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 2px;
+  transform: rotate(45deg);
+  border: 1.5px solid #c4b5fd;
+  background: #6d28d9;
+  color: white;
+  font-size: 8px;
+  font-weight: 800;
+  box-shadow: 0 0 10px rgba(139, 92, 246, 0.6);
+}
+
+.unit-pin span {
+  transform: rotate(-45deg);
+}
+
+.leaflet-interactive:focus {
+  outline: none;
+}
+
+/* ---------------------------------------------------------- Recharts tweaks */
+.recharts-cartesian-axis-tick text {
+  fill: #64748b;
+  font-size: 9px;
+}
+
+.recharts-cartesian-grid line {
+  stroke: rgba(148, 163, 184, 0.09);
+}
+
+.recharts-default-tooltip {
+  border-radius: 8px !important;
+}
+
+.recharts-tooltip-cursor {
+  fill: rgba(255, 255, 255, 0.03);
+}
+
+/* -------------------------------------------------------------- utilities */
+@media print {
+  aside, header, footer, .no-print {
+    display: none !important;
+  }
+  main {
+    padding: 0 !important;
+  }
+}
