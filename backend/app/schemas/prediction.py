@@ -70,6 +70,7 @@ class PredictionResult(BaseModel):
     data_provenance: str
     disclaimer: str
     inputs: dict
+    model: dict | None = None
     created_at: datetime | None = None
     prediction_id: int | None = None
 

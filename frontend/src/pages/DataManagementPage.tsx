@@ -3,12 +3,14 @@ import {
   AlertTriangle,
   Boxes,
   Cloud,
+  CloudSun,
   Database,
   Download,
   HardDrive,
   History,
   Map as MapIcon,
   Mountain,
+  Radio,
   RefreshCw,
   Satellite,
   Server,
@@ -32,7 +34,7 @@ import {
 } from '@/components/ui';
 import { cn } from '@/utils/cn';
 import { downloadBlob, formatNumber, statusStyle } from '@/utils/format';
-import type { DataSource, DataStats, Health, Page, Station } from '@/types';
+import type { DataSource, DataSourceHealthItem, DataStats, Health, IngestStatus, Page, SourceHealth, Station } from '@/types';
 
 interface SourceList {
   items: DataSource[];
@@ -58,6 +60,8 @@ export function DataManagementPage() {
   const { data: stats, loading: statsLoading, error: statsError, reload: reloadStats } = useApi<DataStats>('/data-management/stats');
   const { data: health, reload: reloadHealth } = useApi<Health>('/health');
   const { data: stations } = useApi<Page<Station>>('/stations');
+  const { data: providerHealth, reload: reloadProviderHealth } = useApi<SourceHealth>('/data-sources/health');
+  const { data: ingest } = useApi<IngestStatus>('/ingest/status');
 
   const canWrite = user?.role === 'ADMIN' || user?.role === 'RESPONDER';
 
@@ -90,6 +94,42 @@ export function DataManagementPage() {
     }
   };
 
+  const runAdapter = async (source: DataSource) => {
+    if (!user) {
+      openLogin();
+      return;
+    }
+    if (!canWrite) {
+      setNotice({ tone: 'error', text: 'Viewer accounts cannot trigger external adapters.' });
+      return;
+    }
+    setBusy(`sync-${source.id}`);
+    setNotice(null);
+    try {
+      const params = new URLSearchParams();
+      if (stationId) params.set('station_id', stationId);
+      if (source.id === 'nasa-power') params.set('days', '7');
+      if (source.id === 'usgs-nwis') params.set('site_id', '01646500');
+      const query = params.toString();
+      const result = await api.post<{ created: number; note?: string; provenance?: string; status?: string; error?: string }>(
+        `/data-sources/${source.id}/sync${query ? `?${query}` : ''}`,
+      );
+      await Promise.all([reloadStats(), reloadHealth(), reloadProviderHealth()]);
+      if (result.error) {
+        setNotice({ tone: 'error', text: `${source.name}: ${result.error}` });
+        return;
+      }
+      setNotice({
+        tone: 'success',
+        text: `${source.name} responded. ${result.created ?? 0} record${result.created === 1 ? '' : 's'} imported. Provenance: ${result.provenance ?? 'LIVE'}.`,
+      });
+    } catch (err) {
+      setNotice({ tone: 'error', text: err instanceof Error ? err.message : `${source.name} synchronisation failed` });
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const exportCsv = async () => {
     setBusy('export');
     setNotice(null);
@@ -112,11 +152,11 @@ export function DataManagementPage() {
       <PageHeader
         eyebrow="Data provenance / integration readiness"
         title="Data management"
-        description="Inspect database volume, adapter readiness and geospatial storage. Only the simulated telemetry generator is configured; every other adapter is an explicit interface stub."
+        description="Inspect database volume, adapter readiness and geospatial storage. Simulated telemetry, keyless live weather, rainfall, satellite metadata and USGS gauge adapters are implemented; DEM, municipal GIS and labelled historical flood data remain explicit stubs."
         actions={
           <>
-            <Badge tone="SIMULATED" dot>Synthetic telemetry</Badge>
-            <Button size="sm" variant="outline" icon={RefreshCw} onClick={() => void Promise.all([reloadStats(), reloadSources(), reloadHealth()])}>
+            <Badge tone="SIMULATED" dot>Synthetic + live capable</Badge>
+            <Button size="sm" variant="outline" icon={RefreshCw} onClick={() => void Promise.all([reloadStats(), reloadSources(), reloadHealth(), reloadProviderHealth()])}>
               Refresh
             </Button>
           </>
@@ -126,8 +166,9 @@ export function DataManagementPage() {
       {notice && <Alert tone={notice.tone} onClose={() => setNotice(null)}>{notice.text}</Alert>}
 
       <Alert tone="info">
-        <strong>Provenance rule.</strong> Demonstration telemetry is generated locally and marked <code className="font-mono">source=SIMULATED</code>. No external
-        weather, satellite, DEM, municipal GIS or historical flood dataset is connected.
+        <strong>Provenance rule.</strong> Demonstration telemetry is generated locally and marked <code className="font-mono">source=SIMULATED</code>.
+        Imported provider rainfall is marked <code className="font-mono">source=IMPORTED</code> with the provider name. Forecast or reanalysis rain is never
+        described as observed gauge telemetry. DEM, municipal GIS and historical labelled flood data are not connected.
       </Alert>
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -167,10 +208,24 @@ export function DataManagementPage() {
                     <div className="mt-2 flex items-center justify-between border-t border-white/[0.06] pt-2">
                       <span className="font-mono text-[8px] uppercase tracking-wider text-slate-500">Provenance: {source.provenance}</span>
                       {source.configured ? (
-                        canWrite || !user ? (
-                          <Button size="sm" variant="outline" icon={Zap} loading={busy === 'sync'} onClick={() => void runSync()}>
-                            Generate
-                          </Button>
+                        source.enabled === false ? (
+                          <span className="text-[8px] uppercase tracking-wider text-slate-600">Disabled by configuration</span>
+                        ) : canWrite || !user ? (
+                          source.id === 'simulated-sensors' ? (
+                            <Button size="sm" variant="outline" icon={Zap} loading={busy === 'sync'} onClick={() => void runSync()}>
+                              Generate
+                            </Button>
+                          ) : (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              icon={CloudSun}
+                              loading={busy === `sync-${source.id}`}
+                              onClick={() => void runAdapter(source)}
+                            >
+                              Sync
+                            </Button>
+                          )
                         ) : (
                           <span className="text-[8px] uppercase tracking-wider text-slate-600">Admin / responder only</span>
                         )
@@ -250,6 +305,75 @@ export function DataManagementPage() {
         </div>
       </div>
 
+      <Panel
+        title="Unified provider and sensor health"
+        subtitle="Last known adapter outcome and stored-telemetry freshness — no hidden network probing"
+        action={
+          <Badge tone={providerHealth?.overall === 'OK' ? 'ACTIVE' : 'MAINTENANCE'}>
+            {providerHealth?.overall ?? 'UNKNOWN'}
+          </Badge>
+        }
+        noPadding
+      >
+        {!providerHealth ? (
+          <LoadingPanel label="Loading provider health" className="min-h-24" />
+        ) : (
+          <>
+            <div className="grid gap-px bg-white/[0.05] sm:grid-cols-2 xl:grid-cols-4">
+              {providerHealth.items.map((item: DataSourceHealthItem) => (
+                <div key={item.id} className="bg-navy-850/80 p-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="text-[11px] font-semibold text-white">{item.name}</p>
+                    <Badge tone={item.health_status === 'SUCCESS' || item.health_status === 'LIVE CAPABLE' ? 'ACTIVE' : item.health_status === 'FAILED' || item.health_status === 'DISABLED' ? 'CRITICAL' : 'MAINTENANCE'}>
+                      {item.health_status}
+                    </Badge>
+                  </div>
+                  <p className="mt-1 font-mono text-[8px] uppercase tracking-wider text-slate-500">{item.mode} · {item.provenance}</p>
+                  <div className="mt-2 space-y-0.5 text-[9px] text-slate-400">
+                    <p>Last run: {item.last_run_at ? new Date(item.last_run_at).toLocaleString('en-IN') : 'Never in this session'}</p>
+                    <p>Latency: {item.last_latency_ms !== null ? `${item.last_latency_ms} ms` : '—'} · Imported: {item.last_records_created ?? '—'}</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] px-4 py-2.5">
+              <span className="text-[9px] text-slate-500">
+                Sensor freshness: <span className="font-mono text-slate-300">{providerHealth.sensor_freshness.status}</span>
+                {providerHealth.sensor_freshness.age_hours !== null ? ` · newest reading ${providerHealth.sensor_freshness.age_hours} h old` : ''}
+              </span>
+              <span className="text-[9px] text-slate-500">Dataset provenance: {stats?.provenance_note ? 'labelled per row' : 'unavailable'}</span>
+            </div>
+            <p className="border-t border-white/[0.06] px-4 py-2.5 text-[9px] leading-relaxed text-slate-500">
+              {providerHealth.sensor_freshness.note}
+            </p>
+          </>
+        )}
+      </Panel>
+
+      <Panel title="Authenticated IoT ingestion" subtitle="Idempotent write path for gateway and device readings" noPadding>
+        <div className="grid gap-px bg-white/[0.05] sm:grid-cols-2 xl:grid-cols-4">
+          {[
+            { label: 'Shared key', value: ingest?.api_key_configured ? 'Configured' : 'Not configured', detail: 'X-Ingest-Key when set' },
+            { label: 'Bearer fallback', value: 'ADMIN / RESPONDER', detail: 'Used when no shared key is set' },
+            { label: 'Idempotency', value: 'SHA-256 receipt', detail: 'Station + time + external id' },
+            { label: 'Batch limits', value: `${ingest?.max_batch_size ?? 500} readings`, detail: `Max age ${ingest?.max_age_days ?? 90} days` },
+          ].map((item) => (
+            <div key={item.label} className="bg-navy-850/80 px-3 py-3">
+              <p className="text-[8px] uppercase tracking-wider text-slate-500">{item.label}</p>
+              <p className="mt-0.5 text-[11px] font-semibold text-slate-200">{item.value}</p>
+              <p className="text-[9px] text-slate-500">{item.detail}</p>
+            </div>
+          ))}
+        </div>
+        <div className="flex items-start gap-2 px-4 py-3">
+          <Radio size={12} className="mt-0.5 shrink-0 text-cyan-400" />
+          <p className="text-[9px] leading-relaxed text-slate-500">
+            {ingest?.note ?? 'POST /api/ingest/readings accepts batches and records an audit receipt for every item.'} Accepted rows are labelled IMPORTED;
+            duplicates are reported rather than overwritten.
+          </p>
+        </div>
+      </Panel>
+
       <div className="grid gap-4 xl:grid-cols-2">
         <Panel title="Geospatial storage" subtitle="Honest PostGIS status">
           <div className="space-y-3">
@@ -282,8 +406,9 @@ export function DataManagementPage() {
               ))}
             </div>
             <p className="rounded-md border border-cyan-500/15 bg-cyan-500/[0.04] px-2.5 py-2 text-[9px] leading-relaxed text-cyan-200/75">
-              The optional Alembic migration <code className="font-mono">0002_optional_postgis</code> prepares spatial columns when the extension is
-              available. It does not fabricate PostGIS support on a local PostgreSQL installation that lacks the extension.
+              The additive Alembic migration <code className="font-mono">0005_postgis_spatial_layer</code> provisions geometry columns and GiST
+              indexes only when PostGIS is genuinely available. It never fabricates PostGIS support on a PostgreSQL installation that lacks the
+              extension, and the fallback is disclosed in the API response.
             </p>
           </div>
         </Panel>

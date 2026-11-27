@@ -37,7 +37,7 @@ import {
 } from '@/components/ui';
 import { formatDate, formatNumber, riskColor } from '@/utils/format';
 import { cn } from '@/utils/cn';
-import type { Page, PredictionResult, RiskLevel, Station } from '@/types';
+import type { MlStatus, Page, PredictionResult, RiskLevel, Station } from '@/types';
 
 const defaults = {
   rainfall_intensity_mm_hr: 20,
@@ -229,8 +229,10 @@ export function PredictionPage() {
     limitations: string[];
     ml_status: string;
   }>('/predictions/methodology');
+  const { data: ml } = useApi<MlStatus>('/ml/status');
 
   const [stationId, setStationId] = useState('');
+  const [engine, setEngine] = useState<'baseline' | 'ml'>('baseline');
   const [form, setForm] = useState(defaults);
   const [result, setResult] = useState<PredictionResult | null>(null);
   const [loading, setLoading] = useState(false);
@@ -267,7 +269,7 @@ export function PredictionPage() {
         ...form,
         ...(stationId ? { station_id: Number(stationId) } : {}),
       };
-      const prediction = await api.post<PredictionResult>('/predictions/run', payload);
+      const prediction = await api.post<PredictionResult>(`/predictions/run?engine=${engine}`, payload);
       setResult(prediction);
       await reloadHistory();
     } catch (err) {
@@ -282,10 +284,12 @@ export function PredictionPage() {
       <PageHeader
         eyebrow="Risk intelligence / explainable baseline"
         title="Flood risk prediction"
-        description="A transparent weighted-index assessment across eight environmental, hydrological and urban parameters. Every contribution is shown; no black-box ML claim is made."
+        description="A transparent weighted-index assessment across eight environmental, hydrological and urban parameters. Every contribution is shown; an optional classifier can be selected only when a trained artifact exists."
         actions={
           <>
-            <Badge tone="SIMULATED">Scenario engine</Badge>
+            <Badge tone={ml?.available ? 'ACTIVE' : 'SIMULATED'}>
+              {ml?.available ? `ML artifact: ${ml.selected_model}` : 'Scenario engine'}
+            </Badge>
             <Button variant="secondary" size="sm" icon={Info} onClick={() => setMethodOpen(true)}>
               Methodology
             </Button>
@@ -294,8 +298,9 @@ export function PredictionPage() {
       />
 
       <Alert tone="warning">
-        <strong>Academic model notice.</strong> This is a deterministic weighted-index baseline with engineering-assumption weights, not a
-        trained or scientifically validated flood forecast. The Scikit-learn training pipeline is separate and not connected to this API.
+        <strong>Academic model notice.</strong> The default engine is a deterministic weighted-index baseline with engineering-assumption weights, not a
+        validated flood forecast. A trained classifier can be selected below when an artifact exists; it is trained on observed NYC FloodNet detections
+        with ERA5-Land weather features, its metrics are real but modest, and they are never an operational flood-forecast claim.
       </Alert>
 
       <div className="grid gap-4 xl:grid-cols-[1.15fr_1fr]">
@@ -303,14 +308,20 @@ export function PredictionPage() {
           title="Assessment inputs"
           subtitle="Station context can prefill observed telemetry; all values remain editable"
           action={
-            <Select value={stationId} onChange={(event) => setStationId(event.target.value)} className="h-8 max-w-[220px] text-[10px]">
-              <option value="">No station context</option>
-              {stations.map((station) => (
-                <option key={station.id} value={station.id}>
-                  {station.code} — {station.name}
-                </option>
-              ))}
-            </Select>
+            <div className="flex flex-wrap items-center justify-end gap-1.5">
+              <Select value={engine} onChange={(event) => setEngine(event.target.value as 'baseline' | 'ml')} className="h-8 max-w-[150px] text-[10px]">
+                <option value="baseline">Baseline engine</option>
+                <option value="ml" disabled={!ml?.available}>ML classifier</option>
+              </Select>
+              <Select value={stationId} onChange={(event) => setStationId(event.target.value)} className="h-8 max-w-[200px] text-[10px]">
+                <option value="">No station context</option>
+                {stations.map((station) => (
+                  <option key={station.id} value={station.id}>
+                    {station.code} — {station.name}
+                  </option>
+                ))}
+              </Select>
+            </div>
           }
         >
           <form onSubmit={submit} className="space-y-4">
@@ -401,7 +412,7 @@ export function PredictionPage() {
                 <RiskGauge score={result.risk_score} category={result.risk_category} />
                 <LevelStrip level={result.risk_category} />
                 <p className="mt-2 text-center text-[8px] uppercase tracking-[0.16em] text-slate-500">
-                  Scenario assessment · {result.created_at ? formatDate(result.created_at) : 'timestamp unavailable'} · not a trained model
+                  {result.model ? 'ML-inferred classification' : 'Scenario assessment'} · {result.created_at ? formatDate(result.created_at) : 'timestamp unavailable'} · {result.model ? 'observed-data artifact' : 'not a trained model'}
                 </p>
                 <div className="mt-4 grid grid-cols-2 gap-2">
                   <div className="rounded-lg border border-white/[0.05] bg-white/[0.02] px-3 py-2">
@@ -421,6 +432,30 @@ export function PredictionPage() {
                     <p className="mt-0.5 text-[10px] text-slate-300">{result.created_at ? formatDate(result.created_at) : 'Not stored'}</p>
                   </div>
                 </div>
+                {result.model && (
+                  <div className="mt-3 rounded-lg border border-cyan-500/15 bg-cyan-500/[0.04] px-3 py-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-[9px] font-semibold uppercase tracking-wider text-cyan-300">Classifier probabilities</p>
+                      <Badge tone={result.model.synthetic ? 'MAINTENANCE' : 'ACTIVE'}>
+                        {result.model.synthetic ? 'Synthetic training data' : 'External dataset'}
+                      </Badge>
+                    </div>
+                    <div className="mt-1.5 space-y-1">
+                      {Object.entries(result.model.probabilities).map(([label, probability]) => (
+                        <div key={label} className="flex items-center gap-2 text-[9px]">
+                          <span className="w-16 shrink-0 uppercase tracking-wider text-slate-400">{label}</span>
+                          <div className="h-1 flex-1 overflow-hidden rounded-full bg-white/[0.06]">
+                            <div className="h-full rounded-full bg-cyan-400" style={{ width: `${probability * 100}%` }} />
+                          </div>
+                          <span className="w-10 text-right font-mono text-slate-400">{(probability * 100).toFixed(1)}%</span>
+                        </div>
+                      ))}
+                    </div>
+                    <p className="mt-1.5 text-[8px] leading-relaxed text-slate-500">
+                      Model {result.model.model} · provenance {result.model.dataset_provenance}. {result.model.warning}
+                    </p>
+                  </div>
+                )}
                 <p className="mt-3 rounded-md border border-orange-500/15 bg-orange-500/[0.04] px-2.5 py-2 text-[9px] leading-relaxed text-orange-300/80">
                   {result.disclaimer}
                 </p>
@@ -554,7 +589,14 @@ export function PredictionPage() {
                 ))}
               </div>
               <DataRow label="Engine" value={<span className="font-mono text-[10px]">{methodology.version}</span>} />
-              <DataRow label="ML status" value={<Badge tone="MAINTENANCE">Not connected</Badge>} />
+              <DataRow
+                label="ML status"
+                value={
+                  <Badge tone={ml?.available ? 'ACTIVE' : 'MAINTENANCE'}>
+                    {ml?.available ? ml.selected_model ?? 'Artifact loaded' : 'No artifact loaded'}
+                  </Badge>
+                }
+              />
               <button type="button" onClick={() => setMethodOpen(true)} className="text-[10px] font-medium text-cyan-400 hover:text-cyan-300">
                 Read full limitations and ML status →
               </button>
@@ -562,6 +604,92 @@ export function PredictionPage() {
           )}
         </Panel>
       </div>
+
+      <Panel
+        title="Optional classifier status"
+        subtitle="Real training metrics from the artifact directory — never an operational validation claim"
+        action={
+          <Badge tone={ml?.available ? 'ACTIVE' : 'NOT_CONFIGURED'}>
+            {ml?.available ? 'Artifact available' : 'Baseline only'}
+          </Badge>
+        }
+      >
+        {!ml ? (
+          <LoadingPanel label="Reading ML registry" className="min-h-24" />
+        ) : !ml.available ? (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-semibold text-slate-200">No trained artifact is loaded</p>
+              <p className="text-[10px] leading-relaxed text-slate-400">
+                The deterministic weighted engine remains active. To enable the optional classifier, run the training pipeline documented in
+                <code className="font-mono text-cyan-300"> backend/ml/</code> and restart the API.
+              </p>
+            </div>
+            <div className="rounded-lg border border-white/[0.05] bg-white/[0.015] px-3 py-2">
+              <p className="text-[8px] uppercase tracking-wider text-slate-500">Artifact directory</p>
+              <p className="mt-0.5 break-all font-mono text-[9px] text-slate-400">{ml.artifacts_dir}</p>
+              <p className="mt-1 text-[9px] leading-relaxed text-slate-500">{ml.reason ?? ml.note}</p>
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+              <div className="rounded-lg border border-white/[0.05] bg-white/[0.015] px-3 py-2">
+                <p className="text-[8px] uppercase tracking-wider text-slate-500">Selected model</p>
+                <p className="mt-0.5 font-mono text-[10px] text-slate-200">{ml.selected_model}</p>
+              </div>
+              <div className="rounded-lg border border-white/[0.05] bg-white/[0.015] px-3 py-2">
+                <p className="text-[8px] uppercase tracking-wider text-slate-500">Dataset provenance</p>
+                <p className="mt-0.5 font-mono text-[10px] text-slate-200">{ml.dataset?.provenance ?? 'UNKNOWN'}</p>
+              </div>
+              <div className="rounded-lg border border-white/[0.05] bg-white/[0.015] px-3 py-2">
+                <p className="text-[8px] uppercase tracking-wider text-slate-500">Training rows</p>
+                <p className="mt-0.5 font-mono text-[10px] text-slate-200">{ml.dataset?.rows ?? '—'}</p>
+              </div>
+              <div className="rounded-lg border border-white/[0.05] bg-white/[0.015] px-3 py-2">
+                <p className="text-[8px] uppercase tracking-wider text-slate-500">Trained at</p>
+                <p className="mt-0.5 text-[10px] text-slate-200">{ml.trained_at ? new Date(ml.trained_at).toLocaleString('en-IN') : '—'}</p>
+              </div>
+            </div>
+
+            {ml.models && ml.models.length > 0 && (
+              <div className="overflow-x-auto">
+                <table className="data-table min-w-[560px]">
+                  <thead>
+                    <tr><th>Model</th><th>CV F1 (macro)</th><th>Holdout accuracy</th><th>Holdout F1</th><th>Role</th></tr>
+                  </thead>
+                  <tbody>
+                    {ml.models.map((model) => (
+                      <tr key={model.model_name}>
+                        <td className="font-mono text-[10px] text-slate-200">{model.model_name}</td>
+                        <td className="font-mono text-slate-300">{model.cv_f1_macro_mean?.toFixed(4) ?? '—'}</td>
+                        <td className="font-mono text-slate-300">{model.holdout.accuracy?.toFixed(4) ?? '—'}</td>
+                        <td className="font-mono text-slate-300">{model.holdout.f1_macro?.toFixed(4) ?? '—'}</td>
+                        <td className="text-[9px] text-slate-500">{model.model_name === ml.selected_model ? 'Selected via CV' : 'Candidate'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <div className="rounded-lg border border-orange-500/20 bg-orange-500/[0.04] px-3 py-2">
+              <p className="text-[9px] font-semibold uppercase tracking-wider text-orange-400">Evaluation warning</p>
+              <p className="mt-0.5 text-[9px] leading-relaxed text-orange-200/80">{ml.warning ?? ml.note}</p>
+            </div>
+            {ml.limitations && ml.limitations.length > 0 && (
+              <ul className="space-y-1">
+                {ml.limitations.map((limitation) => (
+                  <li key={limitation} className="flex gap-2 text-[9px] leading-relaxed text-slate-500">
+                    <AlertTriangle size={10} className="mt-0.5 shrink-0 text-orange-400" />
+                    {limitation}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+      </Panel>
 
       <Modal
         open={methodOpen}

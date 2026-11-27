@@ -14,6 +14,18 @@ from app.main import app
 from app.models import EmergencyAdvisory, FloodZone, User
 
 
+@pytest.fixture(autouse=True)
+def _reset_rate_limiters():
+    """Keep in-process limiters from leaking across test cases."""
+    from app.core.rate_limit import auth_limiter, request_limiter
+
+    auth_limiter.reset()
+    request_limiter.reset()
+    yield
+    auth_limiter.reset()
+    request_limiter.reset()
+
+
 @pytest.fixture()
 def db_session() -> Generator[Session, None, None]:
     engine = create_engine(

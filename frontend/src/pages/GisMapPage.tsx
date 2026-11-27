@@ -777,9 +777,9 @@ export function GisMapPage() {
           <div className="flex items-start gap-3">
             <Shield size={16} className="mt-0.5 text-cyan-400" />
             <p className="max-w-3xl text-[11px] leading-relaxed text-slate-400">
-              {data.metadata.geospatial_storage}. Native PostGIS geometry columns and GIST indexes are added by migration
-              <span className="font-mono text-cyan-300"> 0002_optional_postgis</span> only when the extension is available. The API
-              currently serves the portable GeoJSON representation, so spatial indexing is not active in this environment.
+              {data.metadata.geospatial_storage}. Native PostGIS geometry columns and GiST indexes are added by migration
+              <span className="font-mono text-cyan-300"> 0005_postgis_spatial_layer</span> only when the extension is available. When PostGIS is
+              active the API serves native spatial SQL; otherwise it falls back to the portable GeoJSON representation and says so.
             </p>
           </div>
           <Badge tone={data.metadata.postgis ? 'ACTIVE' : 'MAINTENANCE'} className="w-fit shrink-0">

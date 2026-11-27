@@ -14,7 +14,35 @@ class LoginRequest(BaseModel):
 class Token(BaseModel):
     access_token: str
     token_type: str = "bearer"
+    expires_in: int | None = None
+    refresh_token: str | None = None
+    refresh_expires_in: int | None = None
     user: "UserOut"
+
+
+class RefreshRequest(BaseModel):
+    refresh_token: str = Field(min_length=20, max_length=300)
+
+
+class LogoutRequest(BaseModel):
+    refresh_token: str | None = Field(default=None, max_length=300)
+    all_sessions: bool = False
+
+
+class SecurityStatus(BaseModel):
+    access_token_minutes: int
+    refresh_token_days: int
+    refresh_rotation: bool
+    refresh_reuse_detection: bool
+    login_max_failed_attempts: int
+    login_lockout_minutes: int
+    rate_limit_enabled: bool
+    rate_limit_requests: int
+    rate_limit_window_seconds: int
+    active_refresh_sessions: int
+    failed_logins_last_24h: int
+    distributed_limiter: bool = False
+    note: str
 
 
 class UserOut(ORMModel):

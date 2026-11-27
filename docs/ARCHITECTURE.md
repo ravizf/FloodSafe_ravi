@@ -8,18 +8,18 @@ This document describes the architecture that is actually implemented in this re
 
 ```mermaid
 flowchart TD
-    A["Satellite and weather data<br/><i>FUTURE / adapter stubs</i>"]:::future
-    B["Ground sensor data<br/><i>SIMULATED telemetry generator</i>"]:::simulated
-    C["Data ingestion and validation<br/><i>Pydantic + SQLAlchemy</i>"]:::implemented
+    A["Public live providers<br/><i>Open-Meteo · NASA POWER · NASA GIBS · USGS</i>"]:::implemented
+    B["Ground sensor data<br/><i>simulated generator + authenticated IoT ingest</i>"]:::simulated
+    C["Data ingestion and validation<br/><i>Pydantic + SQLAlchemy + idempotency receipts</i>"]:::implemented
     D["Data processing<br/><i>normalisation, provenance, freshness</i>"]:::implemented
-    E["Hydrological and risk analysis<br/><i>weighted-index baseline + conceptual water balance</i>"]:::implemented
+    E["Hydrological and risk analysis<br/><i>weighted-index baseline + optional classifier</i>"]:::implemented
     F["Explainable flood risk engine<br/><i>per-factor contributions and actions</i>"]:::implemented
-    G["FastAPI backend<br/><i>REST, JWT, RBAC, OpenAPI</i>"]:::implemented
-    H["PostgreSQL database<br/><i>SQLAlchemy 2 + Alembic</i>"]:::implemented
+    G["FastAPI backend<br/><i>REST, JWT, RBAC, rate limits</i>"]:::implemented
+    H["PostgreSQL database<br/><i>SQLAlchemy 2 + Alembic · PostGIS optional</i>"]:::implemented
     I["GIS dashboard and emergency advisories<br/><i>React / Leaflet / Recharts</i>"]:::implemented
 
-    A -.->|"future adapters only"| C
-    B -->|"SIMULATED readings"| C
+    A -->|"live, keyless HTTP"| C
+    B -->|"SIMULATED / IMPORTED readings"| C
     C --> D --> E --> F --> G
     G --> H
     H -->|"queries"| G
@@ -30,7 +30,7 @@ flowchart TD
     classDef future fill:#2a1a3d,stroke:#a78bfa,color:#ede9fe
 ```
 
-The satellite/weather path and the ground-sensor *hardware* path are not connected. The ground-sensor **dataset** is produced by the local simulated adapter. All generated rows are marked `SIMULATED`; predictions and simulations are marked `SCENARIO`.
+Weather, rainfall and gauge observations are fetched from keyless public providers when the adapters are enabled; each run is audited. DEM, urban-GIS and historical-flood adapters remain explicit `NOT CONFIGURED` stubs. Hardware sensor gateways can post batches to the authenticated ingestion endpoint, while the local simulated adapter still provides demonstration data. All generated rows are marked `SIMULATED` or `IMPORTED`; predictions and simulations are marked `SCENARIO` or `ML-INFERRED`.
 
 ## 2. Component architecture
 
@@ -44,15 +44,21 @@ flowchart LR
     end
 
     subgraph API["FastAPI application"]
-        ROUTERS["Routers<br/>auth · dashboard · stations · zones · map<br/>operations · advisories · predictions · citizen · data"]
+        ROUTERS["Routers<br/>auth · dashboard · stations · zones · map · spatial<br/>operations · advisories · notifications · predictions<br/>citizen · data · ingest · ml · system"]
         SCHEMAS["Pydantic schemas<br/>validation and responses"]
-        SERVICES["Services<br/>dashboard · map · serializers · adapters"]
-        ENGINE["Prediction engine<br/>weighted index + scenario simulator"]
-        SECURITY["JWT + bcrypt<br/>ADMIN / RESPONDER / VIEWER"]
+        SERVICES["Services<br/>dashboard · map · geo · serializers · adapters<br/>ingestion · ml registry · notification dispatch"]
+        ENGINE["Prediction engine<br/>weighted index + optional classifier + simulator"]
+        SECURITY["JWT + bcrypt<br/>refresh rotation · lockout · rate limits"]
         ROUTERS --> SCHEMAS
         ROUTERS --> SERVICES
         ROUTERS --> ENGINE
         ROUTERS --> SECURITY
+    end
+
+    subgraph Integrations["External and local integrations"]
+        LIVE["Keyless providers<br/>Open-Meteo · NASA · USGS"]
+        OUTBOX["Sandbox notifications<br/>local .eml + mock SMS"]
+        MLART["ML artefacts<br/>observed FloodNet model card"]
     end
 
     subgraph Data["Data layer"]
@@ -67,6 +73,9 @@ flowchart LR
     SERVICES --> ORM
     ENGINE --> ORM
     SECURITY --> ORM
+    SERVICES --> LIVE
+    SERVICES --> OUTBOX
+    ENGINE --> MLART
 ```
 
 ### Frontend
@@ -93,7 +102,7 @@ flowchart LR
 
 ### Database
 
-PostgreSQL 16 is the production/demo database. SQLAlchemy manages the schema, and Alembic owns migrations. GeoJSON polygons and lines are stored in portable `JSON` columns. Migration `0002_optional_postgis` adds PostGIS geometry columns only when the extension is available; it exits non-fatally when it is not. See [ER_DIAGRAM.md](ER_DIAGRAM.md).
+PostgreSQL 16 is the production/demo database. SQLAlchemy manages the schema, and Alembic owns migrations. GeoJSON polygons and lines are stored in portable `JSON` columns. Migration `0005_postgis_spatial_layer` adds PostGIS geometry columns, GiST indexes and sync triggers only when the extension is available; it exits non-fatally when it is not. See [ER_DIAGRAM.md](ER_DIAGRAM.md).
 
 ## 3. Authentication and authorisation
 
@@ -128,8 +137,13 @@ sequenceDiagram
 - Passwords are never stored in plaintext; demo passwords are seeded as bcrypt hashes.
 - `SECRET_KEY` comes from the environment; weak or placeholder secrets are rejected outside development.
 - CORS uses explicit origins, methods and headers; wildcard and plain-HTTP origins are rejected in production.
+- Refresh tokens are hashed, rotated per use and grouped into families; replay revokes the family.
+- Failed logins trigger a temporary account lockout, and an in-process per-IP limiter guards auth and write routes.
 - Input validation is enforced by Pydantic on create and update schemas, with matching database checks added by migration
-  `0003_integrity_constraints`.
+  `0003_integrity_constraints`. Additive platform tables are added by `0004_platform_extensions`,
+  and the optional spatial layer by `0005_postgis_spatial_layer`.
+- IoT ingestion accepts a shared key or an `ADMIN`/`RESPONDER` token and records idempotency receipts.
+- Notification dispatch is sandboxed unless live sending is explicitly enabled with complete SMTP settings.
 
 ## 4. API communication
 
@@ -150,21 +164,25 @@ See [API.md](API.md) for the endpoint reference.
 |---|---|---|
 | React ten-page application | Implemented | Routes in `frontend/src/App.tsx`; lazy-loaded chunks |
 | JWT authentication and RBAC | Implemented | `/api/auth/login`, `/api/auth/me`, role dependencies |
+| Refresh rotation, lockout and rate limits | Implemented | Hashed token families, reuse detection, per-IP limiter |
 | FastAPI REST API | Implemented | Routers under `backend/app/api` |
-| PostgreSQL persistence | Implemented | SQLAlchemy models and Alembic revisions |
+| PostgreSQL persistence | Implemented | SQLAlchemy models and Alembic revisions through `0005` |
 | Explainable risk engine | Implemented | Deterministic weighted index with factor contributions |
+| Optional ML classifier | Implemented, limited skill | Trained on observed NYC FloodNet labels + ERA5-Land features; temporal holdout macro F1 ≈ 0.30 |
 | Scenario simulator | Simulated | Conceptual water balance, labelled `SCENARIO` |
 | Synthetic telemetry | Simulated | `SIMULATED` source on generated readings |
-| Satellite, weather, DEM, municipal GIS | Future | Adapter interfaces return `NOT CONFIGURED` |
-| Trained ML model | Future | Separate training script; no model or accuracy claimed |
-| SMS/email/cell broadcast | Future | No gateway; CAP XML is a preview only |
-| PostGIS geometry columns | Fallback locally | Optional migration; JSON GeoJSON is active |
+| Live weather / rainfall / gauge adapters | Implemented, external | Keyless Open-Meteo, NASA POWER, NASA GIBS metadata, USGS NWIS |
+| DEM, municipal GIS, historical floods | Not configured | Explicit stubs; no data source connected |
+| Authenticated IoT ingestion | Implemented | Shared key or operator JWT, validation, SHA-256 receipts |
+| Email / SMS delivery | Sandbox | Local `.eml` outbox and mock sink; live send opt-in only |
+| SMS / cell broadcast gateway | Not configured | No authority gateway; CAP XML is a preview only |
+| PostGIS geometry columns | Verified, currently OS-blocked | Migration `0005` added geometry columns, GiST indexes and triggers, and native `ST_*` queries were verified. Smart App Control now blocks the unsigned DLL, so the same intact database serves the GeoJSON fallback. |
 | Docker Compose | Included, not verified locally | Configuration exists; do not assume it was run |
 
 ## 6. Runtime notes
 
 - API: `http://localhost:8000` (development)
 - Frontend: `http://localhost:5173` (development)
-- Database: PostgreSQL on `localhost:5432`, database `floodsafe`
+- Database: PostgreSQL on `localhost:5433` (PostGIS cluster) or `localhost:5432` (original service)
 - Freshness is computed from the newest sensor reading; use `python -m app.database.refresh` to update demonstration timestamps.
 - No external credentials or live feeds are configured.

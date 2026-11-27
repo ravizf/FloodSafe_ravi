@@ -44,3 +44,11 @@ backups/
 .coverage
 htmlcov/
 coverage/
+frontend/vitest-*.txt
+
+# Generated runtime artefacts (not source)
+backend/var/
+backend/ml/artifacts/
+backend/ml/data/
+ml/artifacts/
+ml/data/

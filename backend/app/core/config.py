@@ -56,6 +56,90 @@ class Settings(BaseSettings):
     seed_on_startup: bool = False
     sql_echo: bool = False
 
+    # Demo accounts created by the seeder. Locally the documented defaults are
+    # used; production deployments must supply their own values (see
+    # render.yaml, which generates them).
+    seed_admin_password: str = "Admin@123"
+    seed_responder_password: str = "Responder@123"
+    seed_viewer_password: str = "Viewer@123"
+
+    # ------------------------------------------------------------------ #
+    # Geospatial
+    # ------------------------------------------------------------------ #
+    # PostGIS is an optional enhancement. The GeoJSON fallback keeps the API
+    # functional on a stock PostgreSQL server without the extension.
+    postgis_required: bool = False
+    spatial_default_radius_km: float = 25.0
+    spatial_max_radius_km: float = 250.0
+
+    # ------------------------------------------------------------------ #
+    # Live data providers (all keyless / free tiers where possible)
+    # ------------------------------------------------------------------ #
+    open_meteo_enabled: bool = True
+    open_meteo_base_url: str = "https://api.open-meteo.com/v1/forecast"
+    open_meteo_timeout_seconds: float = 8.0
+    weather_default_latitude: float = 21.1458
+    weather_default_longitude: float = 79.0882
+
+    nasa_power_enabled: bool = True
+    nasa_power_base_url: str = "https://power.larc.nasa.gov/api/temporal/daily/point"
+    nasa_power_timeout_seconds: float = 20.0
+
+    satellite_imagery_enabled: bool = True
+    satellite_imagery_base_url: str = "https://gibs.earthdata.nasa.gov/wmts/epsg4326/best/wmts.cgi"
+    satellite_imagery_timeout_seconds: float = 8.0
+
+    # IoT ingestion. When empty, ingestion requires an ADMIN/RESPONDER bearer
+    # token instead of a shared key. A configured key must be long.
+    ingest_api_key: str = ""
+    ingest_max_clock_skew_minutes: int = 60
+
+    # ------------------------------------------------------------------ #
+    # Notifications (sandbox by default; real sends require explicit opt-in)
+    # ------------------------------------------------------------------ #
+    notification_email_provider: str = "sandbox"  # sandbox | smtp
+    notification_sms_provider: str = "mock"  # mock | console | twilio
+    notification_live_send: bool = False
+    notification_outbox_dir: str = "var/outbox"
+    notification_max_attempts: int = 3
+    # Optional allowlist for live sends. When set, live delivery is refused for
+    # any recipient outside this comma-separated list (safe test recipient).
+    notification_test_recipients: str = ""
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_from: str = "floodsafe-demo@example.invalid"
+    smtp_starttls: bool = True
+
+    # Twilio-compatible SMS gateway (REST API). The base URL is configurable so
+    # the transport can be exercised against a local mock without credentials.
+    twilio_account_sid: str = ""
+    twilio_auth_token: str = ""
+    twilio_from_number: str = ""
+    twilio_base_url: str = "https://api.twilio.com"
+
+    # ------------------------------------------------------------------ #
+    # Authentication hardening
+    # ------------------------------------------------------------------ #
+    refresh_token_expire_days: int = 7
+    login_max_failed_attempts: int = 5
+    login_lockout_minutes: int = 15
+    login_attempt_window_minutes: int = 30
+    rate_limit_enabled: bool = True
+    rate_limit_requests: int = 900
+    rate_limit_window_seconds: int = 60
+    auth_failure_limit: int = 8
+    auth_failure_window_seconds: int = 300
+    trusted_proxy_headers: bool = False
+
+    # ------------------------------------------------------------------ #
+    # Machine learning artifacts
+    # ------------------------------------------------------------------ #
+    ml_artifacts_dir: str = "ml/artifacts"
+    ml_active_model: str = ""  # optional explicit artifact stem
+    ml_enabled: bool = True
+
     model_config = SettingsConfigDict(
         env_file=(".env", "../.env"),
         env_file_encoding="utf-8",
@@ -76,11 +160,51 @@ class Settings(BaseSettings):
             )
         return normalised
 
+    @field_validator("database_url")
+    @classmethod
+    def _normalise_database_url(cls, value: str) -> str:
+        """Accept the URL forms managed platforms actually inject.
+
+        Render and Heroku hand out ``postgres://`` or bare ``postgresql://``
+        URLs, while SQLAlchemy needs a driver-qualified ``postgresql+psycopg2``
+        URL. Normalising here keeps ``DATABASE_URL`` portable; an explicitly
+        qualified URL is left untouched.
+        """
+        url = (value or "").strip()
+        if url.startswith("postgres://"):
+            return "postgresql+psycopg2://" + url[len("postgres://") :]
+        if url.startswith("postgresql://"):
+            return "postgresql+psycopg2://" + url[len("postgresql://") :]
+        return url
+
     @model_validator(mode="after")
     def _validate_secrets_and_cors(self) -> "Settings":
         self._resolve_secret_key()
         self._validate_cors_origins()
+        self._validate_platform_options()
         return self
+
+    def _validate_platform_options(self) -> None:
+        key = (self.ingest_api_key or "").strip()
+        if key and len(key) < 24 and not self.is_relaxed_environment:
+            raise ValueError("INGEST_API_KEY must be at least 24 characters outside development")
+
+        if self.notification_live_send and self.is_production:
+            if self.notification_email_provider == "smtp" and not (self.smtp_host and self.smtp_from):
+                raise ValueError("Live SMTP notifications require SMTP_HOST and SMTP_FROM")
+            if self.notification_sms_provider == "twilio" and not (
+                self.twilio_account_sid and self.twilio_auth_token and self.twilio_from_number
+            ):
+                raise ValueError(
+                    "Live Twilio notifications require TWILIO_ACCOUNT_SID, "
+                    "TWILIO_AUTH_TOKEN and TWILIO_FROM_NUMBER"
+                )
+
+        if self.postgis_required and self.is_sqlite:
+            raise ValueError("POSTGIS_REQUIRED cannot be enabled on a SQLite database")
+
+        if not 0 < self.refresh_token_expire_days <= 90:
+            raise ValueError("REFRESH_TOKEN_EXPIRE_DAYS must be between 1 and 90")
 
     def _resolve_secret_key(self) -> None:
         configured = (self.secret_key or "").strip()
@@ -147,6 +271,27 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return self.environment == "production"
+
+    @property
+    def ingest_key_configured(self) -> bool:
+        return bool((self.ingest_api_key or "").strip())
+
+    @property
+    def notifications_live(self) -> bool:
+        """Real dispatch is opt-in and never available in the test environment."""
+        return self.notification_live_send and self.environment != "test"
+
+    @property
+    def notification_test_recipient_list(self) -> list[str]:
+        return [
+            value.strip().lower()
+            for value in (self.notification_test_recipients or "").split(",")
+            if value.strip()
+        ]
+
+    @property
+    def weather_coordinates(self) -> tuple[float, float]:
+        return self.weather_default_latitude, self.weather_default_longitude
 
 
 @lru_cache

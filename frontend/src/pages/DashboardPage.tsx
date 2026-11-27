@@ -43,7 +43,7 @@ import {
 } from '@/components/ui';
 import { formatDate, formatNumber, riskColor, statusStyle, timeAgo } from '@/utils/format';
 import { cn } from '@/utils/cn';
-import type { DashboardSummary } from '@/types';
+import type { DashboardSummary, PlatformStatus } from '@/types';
 
 const tooltipStyle = {
   background: '#0a1628',
@@ -56,6 +56,7 @@ const tooltipStyle = {
 export function DashboardPage() {
   const navigate = useNavigate();
   const { data, loading, error, reload } = useApi<DashboardSummary>('/dashboard/summary', { pollMs: 30000 });
+  const { data: platform } = useApi<PlatformStatus>('/system/status');
 
   const riskData = useMemo(
     () => data?.risk_distribution.map((entry) => ({ ...entry, color: riskColor[entry.level] })) ?? [],
@@ -114,6 +115,42 @@ export function DashboardPage() {
           </>
         }
       />
+
+      {platform?.capabilities && (
+        <div className="flex flex-wrap items-center gap-2">
+          {[
+            {
+              label: 'Spatial storage',
+              value: String(platform.capabilities.postgis?.storage_mode ?? 'unknown'),
+              ok: Boolean(platform.capabilities.postgis?.storage_mode === 'postgis'),
+            },
+            {
+              label: 'ML engine',
+              value: String(platform.capabilities.machine_learning?.selected_model ?? platform.capabilities.machine_learning?.active_engine ?? 'baseline'),
+              ok: Boolean(platform.capabilities.machine_learning?.available),
+            },
+            {
+              label: 'Live providers',
+              value: String(platform.capabilities.live_data?.overall ?? 'unknown'),
+              ok: platform.capabilities.live_data?.overall === 'OK',
+            },
+            {
+              label: 'Notifications',
+              value: platform.capabilities.notifications?.live_send_enabled ? 'live SMTP' : 'sandbox',
+              ok: false,
+            },
+          ].map((item) => (
+            <span
+              key={item.label}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.07] bg-navy-850/70 px-2.5 py-1.5 text-[9px] text-slate-400"
+            >
+              <span className={cn('h-1.5 w-1.5 rounded-full', item.ok ? 'bg-green-400' : 'bg-orange-400')} />
+              <span className="uppercase tracking-wider text-slate-500">{item.label}</span>
+              <span className="font-mono text-slate-300">{item.value}</span>
+            </span>
+          ))}
+        </div>
+      )}
 
       <div className="flex flex-wrap items-center gap-2 rounded-lg border border-orange-500/15 bg-orange-500/[0.04] px-3 py-2">
         <ShieldAlert size={13} className="text-orange-400" />

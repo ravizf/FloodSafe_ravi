@@ -9,6 +9,7 @@ import {
   Plus,
   Radio,
   RefreshCw,
+  Send,
   ShieldAlert,
 } from 'lucide-react';
 import { useApi } from '@/hooks/useApi';
@@ -32,7 +33,7 @@ import {
 } from '@/components/ui';
 import { cn } from '@/utils/cn';
 import { formatDate, severityColor, statusStyle } from '@/utils/format';
-import type { Advisory, FloodZone, Page, Severity } from '@/types';
+import type { Advisory, FloodZone, NotificationStatus, Page, Severity } from '@/types';
 
 type Filter = 'ALL' | 'ACTIVE' | 'ACKNOWLEDGED' | 'DRAFT' | 'EXPIRED';
 type Language = 'en' | 'hi';
@@ -99,6 +100,10 @@ export function AdvisoriesPage() {
 
   const { data, loading, error, reload } = useApi<Page<Advisory>>('/advisories');
   const { data: zones } = useApi<Page<FloodZone>>('/flood-zones');
+  const { data: notificationStatus, reload: reloadNotifications } = useApi<NotificationStatus>('/notifications/status');
+
+  const [notifyRecipient, setNotifyRecipient] = useState('duty.officer@example.org');
+  const [notifyChannel, setNotifyChannel] = useState<'EMAIL' | 'SMS'>('EMAIL');
 
   const [form, setForm] = useState({
     zone_id: '',
@@ -181,12 +186,38 @@ export function AdvisoriesPage() {
     }
   };
 
+  const dispatchDemo = async (advisory: Advisory) => {
+    if (!requireWriter()) return;
+    setBusy(`notify-${advisory.id}`);
+    setNotice(null);
+    try {
+      const result = await api.post<{ created: number; duplicates: number; results: { status: string }[] }>(
+        `/notifications/advisories/${advisory.id}/dispatch`,
+        { channels: [notifyChannel], recipients: [notifyRecipient] },
+      );
+      await reloadNotifications();
+      const rejected = result.results.filter((item) => item.status === 'REJECTED').length;
+      if (rejected > 0) {
+        setNotice({ tone: 'error', text: `Sandbox dispatch rejected ${rejected} recipient. Check the address format.` });
+        return;
+      }
+      setNotice({
+        tone: 'success',
+        text: `Sandbox ${notifyChannel} dispatch for ${advisory.identifier}: ${result.created} created, ${result.duplicates} duplicate. No live gateway was contacted.`,
+      });
+    } catch (err) {
+      setNotice({ tone: 'error', text: err instanceof Error ? err.message : 'Sandbox dispatch failed' });
+    } finally {
+      setBusy(null);
+    }
+  };
+
   return (
     <div className="space-y-4">
       <PageHeader
         eyebrow="Public warning / CAP-inspired demonstration"
         title="CAP advisory centre"
-        description="Compose bilingual demonstration advisories, acknowledge public messages and inspect a CAP-inspired XML preview. Nothing here is distributed through a real alerting channel."
+        description="Compose bilingual demonstration advisories, acknowledge public messages, inspect a CAP-inspired XML preview and exercise a sandbox notification pipeline. No live alerting gateway is connected."
         actions={
           <>
             <Badge tone="SIMULATED" dot>Demo messages</Badge>
@@ -199,8 +230,8 @@ export function AdvisoriesPage() {
       />
 
       <Alert tone="warning">
-        <strong>Demonstration channel only.</strong> Advisories are stored in FloodSafe and marked <code className="font-mono">is_demo=true</code>. They are not
-        sent by SMS, email or cell broadcast, and must never be treated as official government warnings.
+        <strong>Demonstration channel only.</strong> Advisories are stored in FloodSafe and marked <code className="font-mono">is_demo=true</code>. Email is written
+        to a local sandbox outbox and SMS to a mock sink; no live provider is contacted. These messages must never be treated as official government warnings.
       </Alert>
       {notice && <Alert tone={notice.tone} onClose={() => setNotice(null)}>{notice.text}</Alert>}
 
@@ -268,6 +299,18 @@ export function AdvisoriesPage() {
                       </span>
                       <div className="flex items-center gap-1.5">
                         <Button size="sm" variant="ghost" icon={FileCode2} onClick={() => setSelected(advisory)}>CAP XML</Button>
+                        {canWrite && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            icon={Send}
+                            loading={busy === `notify-${advisory.id}`}
+                            onClick={() => void dispatchDemo(advisory)}
+                            title="Dispatch through the local sandbox, not a live gateway"
+                          >
+                            Sandbox send
+                          </Button>
+                        )}
                         {advisory.status === 'ACTIVE' ? (
                           <Button
                             size="sm"
@@ -309,14 +352,67 @@ export function AdvisoriesPage() {
             )}
           </Panel>
 
+          <Panel title="Notification sandbox" subtitle="Sandbox-first delivery with an audited outbox">
+            <div className="space-y-3">
+              <div className="grid gap-2 sm:grid-cols-2">
+                <div className="rounded-lg border border-white/[0.05] bg-white/[0.015] px-2.5 py-2">
+                  <p className="text-[8px] uppercase tracking-wider text-slate-500">Email provider</p>
+                  <p className="mt-0.5 font-mono text-[10px] text-slate-200">
+                    {notificationStatus?.providers?.email?.effective_provider ?? 'sandbox-email-outbox'}
+                  </p>
+                  <p className="text-[9px] text-slate-500">
+                    {notificationStatus?.providers?.email?.live_ready ? 'Live SMTP ready' : 'Sandbox only'}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-white/[0.05] bg-white/[0.015] px-2.5 py-2">
+                  <p className="text-[8px] uppercase tracking-wider text-slate-500">SMS provider</p>
+                  <p className="mt-0.5 font-mono text-[10px] text-slate-200">
+                    {notificationStatus?.providers?.sms?.effective_provider ?? 'mock-sms-sink'}
+                  </p>
+                  <p className="text-[9px] text-slate-500">No live gateway</p>
+                </div>
+              </div>
+
+              <div className="grid gap-2 sm:grid-cols-[1fr_120px]">
+                <Field label="Demo recipient">
+                  <Input
+                    value={notifyRecipient}
+                    onChange={(event) => setNotifyRecipient(event.target.value)}
+                    placeholder={notifyChannel === 'EMAIL' ? 'duty.officer@example.org' : '+911234567890'}
+                  />
+                </Field>
+                <Field label="Channel">
+                  <Select value={notifyChannel} onChange={(event) => setNotifyChannel(event.target.value as 'EMAIL' | 'SMS')}>
+                    <option value="EMAIL">Email</option>
+                    <option value="SMS">SMS</option>
+                  </Select>
+                </Field>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 border-t border-white/[0.06] pt-2">
+                <span className="text-[9px] text-slate-500">
+                  {notificationStatus?.total ?? 0} sandbox notification{(notificationStatus?.total ?? 0) === 1 ? '' : 's'} recorded
+                </span>
+                <Badge tone={notificationStatus?.live_send_enabled ? 'ACTIVE' : 'SANDBOX'}>
+                  {notificationStatus?.live_send_enabled ? 'Live send enabled' : 'Sandbox mode'}
+                </Badge>
+              </div>
+              <p className="text-[9px] leading-relaxed text-slate-500">
+                Use <span className="text-slate-300">Sandbox send</span> on any advisory. Each attempt is recorded in the delivery audit and the email is written
+                to a local <code className="font-mono">.eml</code> outbox. Repeating the same advisory and recipient is idempotent.
+              </p>
+            </div>
+          </Panel>
+
           <Panel title="Channel status" subtitle="Honest integration state">
             <div className="space-y-2">
               {[
                 { label: 'In-app advisory store', status: 'IMPLEMENTED', detail: 'PostgreSQL-backed, role protected' },
                 { label: 'Bilingual message fields', status: 'IMPLEMENTED', detail: 'English and Hindi content' },
+                { label: 'Email sandbox outbox', status: 'SANDBOX', detail: 'Local .eml files with delivery audit' },
+                { label: 'SMS mock sink', status: 'SANDBOX', detail: 'Local JSONL sink, no gateway' },
                 { label: 'CAP XML preview', status: 'SIMULATED', detail: 'Generated locally in the browser' },
-                { label: 'SMS / cell broadcast', status: 'FUTURE SCOPE', detail: 'No gateway configured' },
-                { label: 'Authority approval workflow', status: 'FUTURE SCOPE', detail: 'Demo role checks only' },
+                { label: 'Live cell broadcast', status: 'NOT CONFIGURED', detail: 'No authority gateway configured' },
               ].map((channel) => (
                 <div key={channel.label} className="flex items-start justify-between gap-2 rounded-lg border border-white/[0.05] bg-white/[0.015] px-2.5 py-2">
                   <div>
@@ -328,7 +424,7 @@ export function AdvisoriesPage() {
                       'shrink-0 rounded px-1.5 py-0.5 text-[8px] font-semibold uppercase tracking-wider ring-1 ring-inset',
                       channel.status === 'IMPLEMENTED'
                         ? 'bg-green-500/10 text-green-400 ring-green-500/30'
-                        : channel.status === 'SIMULATED'
+                        : channel.status === 'SANDBOX' || channel.status === 'SIMULATED'
                           ? 'bg-violet-500/10 text-violet-300 ring-violet-500/30'
                           : 'bg-orange-500/10 text-orange-400 ring-orange-500/30',
                     )}

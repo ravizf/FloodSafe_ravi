@@ -19,6 +19,10 @@ vi.mock('@/services/api', () => ({
   ApiError: class ApiError extends Error {
     status = 0;
   },
+  setAuthLostHandler: vi.fn(),
+  clearSession: vi.fn(),
+  getRefreshToken: vi.fn(),
+  storeSession: vi.fn(),
 }));
 
 const zone: FloodZone = {

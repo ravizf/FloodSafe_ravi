@@ -8,11 +8,21 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from app.api.router import api_router
 from app.core.config import settings
 from app.core.constants import DISCLAIMER
+from app.core.rate_limit import request_limiter
 
 # Methods and headers the SPA actually uses. Keeping this explicit avoids the
 # permissive "*" defaults and narrows the browser attack surface.
 ALLOWED_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
-ALLOWED_HEADERS = ["Authorization", "Content-Type", "Accept"]
+ALLOWED_HEADERS = ["Authorization", "Content-Type", "Accept", "X-Ingest-Key"]
+RATE_LIMIT_EXEMPT_PATHS = {"/api/health", "/api/system/status"}
+
+
+def _client_ip(request: Request) -> str:
+    if settings.trusted_proxy_headers:
+        forwarded = request.headers.get("x-forwarded-for")
+        if forwarded:
+            return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
 
 
 @asynccontextmanager
@@ -29,8 +39,9 @@ app = FastAPI(
     description=(
         "Urban Flood Risk Prediction & Emergency Management System.\n\n"
         f"**Academic disclaimer:** {DISCLAIMER}\n\n"
-        "All seeded telemetry, zones and advisories are demonstration data. "
-        "The risk engine is a transparent weighted index, not a trained or validated forecast model."
+        "All seeded telemetry, zones and advisories are demonstration data. The default risk "
+        "engine is a transparent weighted index. An optional Scikit-learn classifier can be "
+        "trained locally; it is not validated against observed flood outcomes."
     ),
     version=settings.app_version,
     lifespan=lifespan,
@@ -39,15 +50,35 @@ app = FastAPI(
     openapi_url=None if settings.is_production else "/openapi.json",
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.cors_origin_list,
-    allow_credentials=True,
-    allow_methods=ALLOWED_METHODS,
-    allow_headers=ALLOWED_HEADERS,
-    expose_headers=["Content-Disposition"],
-    max_age=600,
-)
+@app.middleware("http")
+async def rate_limit_requests(request: Request, call_next):
+    """Bound request volume per client on this API process.
+
+    Auth endpoints additionally apply a failure-oriented limiter in
+    ``app.api.auth``. The health endpoint is exempt so container probes and
+    uptime monitoring are unaffected.
+    """
+    if (
+        settings.rate_limit_enabled
+        and request.method != "OPTIONS"
+        and request.url.path.startswith(settings.api_prefix)
+        and request.url.path not in RATE_LIMIT_EXEMPT_PATHS
+    ):
+        key = f"general:{_client_ip(request)}"
+        result = request_limiter.check(
+            key, settings.rate_limit_requests, settings.rate_limit_window_seconds
+        )
+        if not result.allowed:
+            return JSONResponse(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                content={"detail": "Too many requests. Retry after the indicated delay."},
+                headers={
+                    "Retry-After": str(result.retry_after_seconds),
+                    "X-RateLimit-Limit": str(result.limit),
+                    "X-RateLimit-Remaining": "0",
+                },
+            )
+    return await call_next(request)
 
 
 @app.middleware("http")
@@ -59,6 +90,19 @@ async def security_headers(request: Request, call_next):
     response.headers.setdefault("Referrer-Policy", "no-referrer")
     response.headers.setdefault("Cache-Control", "no-store")
     return response
+
+
+# Registered last so that CORS is the outermost middleware and browser clients
+# still receive CORS headers on rate-limited (429) responses.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origin_list,
+    allow_credentials=True,
+    allow_methods=ALLOWED_METHODS,
+    allow_headers=ALLOWED_HEADERS,
+    expose_headers=["Content-Disposition", "Retry-After"],
+    max_age=600,
+)
 
 
 app.include_router(api_router, prefix=settings.api_prefix)
@@ -95,5 +139,7 @@ def root() -> dict:
         "name": "FloodSafe API",
         "docs": "/docs" if not settings.is_production else "disabled in production",
         "health": f"{settings.api_prefix}/health",
+        "platform_status": f"{settings.api_prefix}/system/status",
+        "ml_status": f"{settings.api_prefix}/ml/status",
         "disclaimer": DISCLAIMER,
     }

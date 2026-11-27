@@ -15,12 +15,21 @@ FloodSafe is a full-stack command-centre prototype for urban flood risk. It comb
 - a **React 18 / TypeScript** single-page application with ten working pages;
 - a **FastAPI** REST API with JWT authentication and role-based write access;
 - a **PostgreSQL 16** relational database managed with Alembic migrations;
-- a transparent, explainable **weighted-index risk engine**;
+- a transparent, explainable **weighted-index risk engine**, with an optional trained classifier;
 - a conceptual **scenario simulator** with stored runs;
 - emergency operations, bilingual advisories and community reporting workflows;
-- a separate **Scikit-learn training pipeline** for future use with real labelled data.
+- **keyless live adapters** for Open-Meteo weather/rainfall, NASA POWER, NASA GIBS metadata and USGS gauges;
+- authenticated **IoT ingestion** with batch validation and SHA-256 idempotency receipts;
+- an audited **notification sandbox** (local `.eml` outbox and mock SMS sink);
+- optional **PostGIS** spatial SQL with a portable GeoJSON fallback; locally verified with PostGIS 3.7
+  on a user-space PostgreSQL 16 cluster (currently OS-blocked by Smart App Control, so the same
+  database reports `geojson-fallback`), and reported honestly wherever the extension is unavailable;
+- a **Scikit-learn training pipeline** trained and evaluated on a real public flood dataset (NYC
+  FloodNet street-flood detections + Open-Meteo ERA5-Land weather), with the weighted baseline
+  remaining the default engine.
 
-The project deliberately separates **IMPLEMENTED**, **SIMULATED** and **FUTURE SCOPE** capabilities.
+The project deliberately separates **IMPLEMENTED AND VERIFIED**, **SANDBOX**, **FALLBACK**,
+**NOT CONFIGURED** and **BLOCKED BY EXTERNAL REQUIREMENT** capabilities.
 No accuracy metric, live integration or operational alerting capability is invented.
 
 ### Demo basin and data provenance
@@ -28,6 +37,8 @@ No accuracy metric, live integration or operational alerting capability is inven
 The demonstration data covers a fictionalised Nagpur study area. Station names, coordinates,
 zones, telemetry, rainfall, shelters, units, routes, incidents and advisories are synthetic.
 The map is a real Leaflet/OpenStreetMap canvas, but every feature is a demonstration record.
+The optional ML model is the exception: it is trained on external **observed** flood data
+(NYC FloodNet) and real ERA5-Land weather, never on the synthetic Nagpur records.
 
 - Generated telemetry and rainfall rows carry `source = SIMULATED`.
 - Predictions and simulation runs carry `data_provenance = SCENARIO`.
@@ -44,13 +55,13 @@ The map is a real Leaflet/OpenStreetMap canvas, but every feature is a demonstra
 | 1 | Command Dashboard | `/` | KPIs, risk distribution, rainfall/stage charts, recent readings, advisories, system health |
 | 2 | Tactical GIS Map | `/map` | Leaflet map, layer toggles, zone/station/shelter/unit/route/report features, detail panel |
 | 3 | Basin Telemetry | `/telemetry` | Station index, search/status filters, stage hydrograph, thresholds, manual readings, station CRUD, CSV export |
-| 4 | Flood Prediction | `/prediction` | Eight-factor explainable assessment, factor contributions, affected zones, preparedness prompts, history |
+| 4 | Flood Prediction | `/prediction` | Eight-factor explainable assessment, optional ML classifier selector, per-factor contributions, classifier probabilities and model card, affected zones, history |
 | 5 | Surge Simulator | `/simulator` | Presets, driver sliders, advanced catchment parameters, peak stage, runoff volume, hourly timeline, stored runs |
 | 6 | Emergency Operations | `/operations` | Full create/read/update/delete for incidents, shelters, response units and evacuation routes, persisted checklists |
-| 7 | CAP Advisories | `/advisories` | Bilingual advisory feed, filters, acknowledgement, CAP-inspired XML preview, advisory creation |
+| 7 | CAP Advisories | `/advisories` | Bilingual advisory feed, filters, acknowledgement, CAP-inspired XML preview, advisory creation, sandbox email/SMS dispatch |
 | 8 | Community Safety | `/community` | Public waterlogging report form, verification/rejection queue, preparedness guidance |
-| 9 | Data Management | `/data` | Adapter readiness, provenance breakdown, synthetic generator, CSV export, database inventory, PostGIS status |
-| 10 | System Architecture | `/architecture` | Layered architecture, live runtime metadata, status matrix, methodology weights, technology stack |
+| 9 | Data Management | `/data` | Live/simulated adapters with per-adapter sync, provider and sensor health, IoT ingestion policy, provenance breakdown, PostGIS and ML capability status |
+| 10 | System Architecture | `/architecture` | Layered architecture, live runtime metadata from `/system/status`, status matrix, methodology weights, technology stack |
 
 All ten routes are lazy-loaded with `React.lazy` and `Suspense`, so each page ships as its own
 JavaScript chunk. Public reads work without authentication. Public writes are limited to citizen
@@ -79,8 +90,13 @@ Recharts 2.15, React Leaflet 4.2, Vitest 2.1 and Testing Library.
 **Backend:** Python 3.13, FastAPI 0.115, Pydantic v2, SQLAlchemy 2, Alembic 1.14, python-jose JWT,
 bcrypt, psycopg2, pandas / NumPy / Scikit-learn (ML pipeline only).
 
-**Database:** PostgreSQL 16. GeoJSON is stored in portable JSON columns; an optional PostGIS
-migration is included.
+**Database:** PostgreSQL 16. GeoJSON is stored in portable JSON columns; optional PostGIS
+(`geometry(MultiPolygon, 4326)`, `geometry(LineString, 4326)` and GiST indexes) is enabled only when
+the extension is available. This machine does not have PostGIS, so the fallback is active.
+
+**Platform integrations (all keyless or sandbox-first):** Open-Meteo, NASA POWER, NASA GIBS metadata
+and USGS NWIS adapters; authenticated IoT ingestion; local `.eml` email outbox and mock SMS sink;
+in-process rate limiting, refresh-token rotation and account lockout.
 
 ---
 
@@ -91,17 +107,20 @@ floodsafe3/
 +-- backend/
 |   +-- app/
 |   |   +-- api/            # auth, dashboard, stations, zones, map, operations,
-|   |   |                   # advisories, predictions, citizen, data, system
-|   |   +-- core/           # configuration, constants, JWT dependencies, security
-|   |   +-- database/       # session, seed data, demo timestamp refresh
+|   |   |                   # advisories, predictions, citizen, data, ingest, ml,
+|   |   |                   # notifications, system
+|   |   +-- core/           # configuration, constants, JWT dependencies, security, rate limiting
+|   |   +-- database/       # session, seed data, demo timestamp refresh, PostGIS probes, verification
 |   |   +-- models/         # SQLAlchemy 2 ORM models
 |   |   +-- prediction/     # explainable engine and scenario simulator
 |   |   +-- schemas/        # Pydantic request/response models
-|   |   +-- services/       # dashboard, map, serializers, data-source adapters
+|   |   +-- services/       # dashboard, map, serializers, data adapters, geo, ingestion,
+|   |   |                   # ML registry, notification dispatch, platform status
 |   |   +-- main.py         # FastAPI application factory
-|   +-- migrations/         # Alembic revisions (initial schema + optional PostGIS)
-|   +-- ml/                 # separate Scikit-learn training pipeline
-|   +-- tests/              # 22 pytest tests
+|   +-- migrations/         # Alembic revisions (initial schema, optional PostGIS, integrity, platform)
+|   +-- ml/                 # training pipeline, dataset generator, model card, local artefacts
+|   +-- tests/              # 34 pytest tests
+|   +-- var/                # generated sandbox outbox / logs (git-ignored)
 |   +-- alembic.ini
 |   +-- Dockerfile
 |   +-- requirements.txt
@@ -114,8 +133,8 @@ floodsafe3/
 |   |   +-- components/     # layout, shared UI system, login modal
 |   |   +-- hooks/          # useApi, useAuth
 |   |   +-- pages/          # ten lazy-loaded pages
-|   |   +-- services/       # typed API client
-|   |   +-- test/           # Vitest setup and 12 tests
+|   |   +-- services/       # typed API client with refresh rotation
+|   |   +-- test/           # Vitest setup and 16 tests
 |   |   +-- types/          # shared API types
 |   |   +-- utils/          # formatting, classnames
 |   +-- .env.example
@@ -258,17 +277,21 @@ cd C:\me\code\floodsafe3\backend
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-**Result:** `22 passed`. The API tests use an in-memory SQLite database and do not modify the
-PostgreSQL demonstration database.
+**Result:** `34 passed`. The API tests use an in-memory SQLite database and do not modify the
+PostgreSQL demonstration database. On a memory-constrained machine, set
+`OPENBLAS_NUM_THREADS=1` and `OMP_NUM_THREADS=1` before running pytest to keep the numeric libraries
+within the available RAM.
 
 ### Frontend tests
 
 ```powershell
 cd C:\me\code\floodsafe3\frontend
+$env:NODE_OPTIONS='--max-old-space-size=900'
 npm test
 ```
 
-**Result:** `6 test files passed, 12 tests passed`.
+**Result:** `8 test files passed, 16 tests passed` (advisories, API refresh rotation, community,
+dashboard, navigation, platform panels, telemetry, `useApi`).
 
 ### TypeScript and production build
 
@@ -284,21 +307,22 @@ emitting route-level chunks and vendor chunks.
 
 | Asset | Minified | Gzip |
 |---|---:|---:|
-| Entry `index-*.js` | 44.26 kB | 13.48 kB |
+| Entry `index-*.js` | 45.35 kB | 13.78 kB |
 | React vendor chunk | 163.89 kB | 53.45 kB |
 | Charts vendor chunk | 447.20 kB | 118.04 kB |
 | Maps vendor chunk | 155.21 kB | 45.30 kB |
-| Icons vendor chunk | 34.12 kB | 7.13 kB |
-| Dashboard route chunk | 12.49 kB | 4.04 kB |
+| Icons vendor chunk | 34.63 kB | 7.25 kB |
+| Dashboard route chunk | 13.80 kB | 4.40 kB |
 | Telemetry route chunk | 22.65 kB | 6.44 kB |
 | GIS route chunk | 26.43 kB | 7.27 kB |
-| Prediction route chunk | 22.31 kB | 6.36 kB |
+| Prediction route chunk | 28.70 kB | 7.48 kB |
 | Operations route chunk | 28.55 kB | 7.08 kB |
-| Other route chunks | 11.81-15.94 kB each | 3.91-4.96 kB each |
-| CSS | 57.28 kB | 14.88 kB |
+| Data / Architecture / Advisories | 16.71-16.87 kB each | 5.18-5.54 kB each |
+| Other route chunks | 12.48-15.94 kB each | 4.25-4.84 kB each |
+| CSS | 57.49 kB | 14.94 kB |
 
 Before splitting, the single application bundle was about 999 kB minified (~272 kB gzip). The
-dashboard first load is now about 702 kB minified (~196 kB gzip); the GIS map library loads only
+dashboard first load is now about 705 kB minified (~197 kB gzip); the GIS map library loads only
 with `/map`, and the remaining pages load their own chunks on demand.
 
 ### Route and role verification
@@ -317,9 +341,16 @@ with `/map`, and the remaining pages load their own chunks on demand.
 - `/stations/1/readings?hours=720&limit=5&offset=5` returned 5 items with `total: 56`, confirming
   pagination. Because the seeded telemetry ends on 18 Nov 2026, the endpoint's default 24-hour
   window returns 0 rows today; request an explicit `hours` window (maximum 720) to read stored history.
-- The prediction page rendered the new classification rationale, factor contributions, scenario
-  timestamp and "not a trained model" notice; the GIS page rendered the new severity, shelter,
-  sensor and incident filters, the expanded legend and demo coordinates on feature selection.
+- The prediction page rendered the factor-contribution rationale, the engine selector, the optional
+  classifier status panel and the model's real dataset provenance; model metrics are shown only when
+  an artifact is present. The GIS page rendered the severity, shelter, sensor and incident filters, the
+  expanded legend and demo coordinates on feature selection.
+- Platform verification: `/system/status`, `/data-sources/health`, `/ingest/status`, `/ml/status`,
+  `/notifications/status` and `/map/spatial/capabilities` returned their honest capability objects;
+  `alembic current` reports `0005_postgis_spatial_layer (head)`; `app.database.verify` reports
+  `status: OK` with zero integrity violations.
+- Notification dispatch was exercised against the local sandbox only; no SMTP or SMS gateway was
+  contacted, and `live_send_enabled` reports `false`.
 - CORS preflight from `http://localhost:4173` returned `Access-Control-Allow-Origin` for that origin;
   API responses carried `Cache-Control: no-store`.
 - PostgreSQL 16.14 is connected; `postgis` is reported as `false` on this machine.
@@ -330,7 +361,7 @@ with `/map`, and the remaining pages load their own chunks on demand.
 
 ### Migrations
 
-Three Alembic revisions are included:
+Five Alembic revisions are included:
 
 1. `700ac9147f46_initial_schema.py` - all relational tables, constraints and indexes.
 2. `0002_optional_postgis.py` - **optional** PostGIS enhancement. It detects whether the `postgis`
@@ -338,18 +369,48 @@ Three Alembic revisions are included:
 3. `0003_integrity_constraints.py` - database-level checks for operational data (shelter occupancy,
    incident severity/status, station stage ordering, zone area/population, route distance and unit
    personnel). These mirror the API validation and protect records written by scripts.
+4. `0004_platform_extensions.py` - **additive** platform tables for refresh-token families, login
+   attempts, notification deliveries, ingest receipts and provider sync runs. No existing column is
+   dropped or rewritten; the downgrade removes only the new tables.
+5. `0005_postgis_spatial_layer.py` - **optional** native spatial layer. When PostGIS is present it
+   adds geometry columns to zones, routes, shelters, stations and citizen reports, creates GiST
+   indexes, installs sync triggers and backfills existing GeoJSON; otherwise it logs a notice and
+   exits without failing.
 
-This machine's PostgreSQL installation does **not** have PostGIS, so FloodSafe runs with the
-portable fallback:
+Two equivalent local paths are supported:
 
-- zone polygons and route lines are stored as GeoJSON documents in JSON columns;
-- distance/proximity logic is computed in Python;
-- the API reports `postgis: false` honestly;
-- the map still renders all GeoJSON features correctly.
+- **Port 5433 (verified, currently OS-blocked):** a user-space PostgreSQL 16.14 cluster with
+  PostGIS 3.7. Migration `0005_postgis_spatial_layer` added
+  `geometry(MultiPolygon, 4326)` / `geometry(LineString, 4326)` columns, GiST indexes, sync triggers
+  and backfilled every existing row from its GeoJSON document. During verification
+  `GET /api/map/spatial/capabilities` reported `storage_mode: postgis` and the spatial endpoints ran
+  native `ST_*` SQL. After a restart, Windows Smart App Control began blocking the unsigned
+  `postgis-3.dll`; the extension and geometry data remain, but the API now reports
+  `geojson-fallback` and serves the same features through the portable path. See the troubleshooting
+  entry below.
+- **Port 5432 (original service, unchanged):** no PostGIS. Zone polygons and route lines remain
+  GeoJSON documents in JSON columns; distance/proximity logic runs in Python with bounding-box and
+  haversine predicates; the API reports `postgis: false` / `storage_mode: geojson` honestly. The map
+  still renders every GeoJSON feature correctly.
 
-When PostGIS is installed, the optional migration enables the extension, adds
-`geometry(MultiPolygon, 4326)` / `geometry(LineString, 4326)` columns, creates GiST indexes and
-mirrors the GeoJSON documents. The application does not require those columns to function.
+Every spatial response states which engine ran, and `python -m app.database.geo_setup` reports
+`POSTGIS` or `FALLBACK` without failing. The application does not require the geometry columns to
+function, so a Render-managed PostgreSQL without PostGIS degrades cleanly to the fallback.
+
+The portable cluster is not a Windows service, so start it explicitly before running the app:
+
+```powershell
+$pg = "$env:LOCALAPPDATA\floodsafe-pg16\pgsql"
+$data = "$env:LOCALAPPDATA\floodsafe-pg16\data"
+& "$pg\bin\pg_ctl.exe" -D $data -o "-p 5433" -l "$env:LOCALAPPDATA\floodsafe-pg16\server.log" start
+
+# stop it again with:
+& "$pg\bin\pg_ctl.exe" -D $data stop
+```
+
+`backend/.env` points at `localhost:5433`. To use the original Windows service instead, change the
+port to `5432`; migration `0005` then reports the fallback and changes nothing else. The original
+service and database were never altered or deleted.
 
 ### Verify database integrity
 
@@ -362,8 +423,13 @@ The read-only script prints the PostgreSQL version, Alembic revision, row counts
 counts and constraint-violation checks. `"status": "OK"` means every check returned zero violations.
 It exits with code `2` when attention is required, which makes it usable in a deployment check.
 
-**Verified result:** PostgreSQL 16.14, revision `0003_integrity_constraints (head)`, status `OK`,
-7 integrity checks with zero violations and no missing tables.
+**Verified result:** PostgreSQL 16.14 with PostGIS 3.7 (user-space cluster on port 5433), revision
+`0005_postgis_spatial_layer (head)`, status `OK`, all integrity checks with zero violations and all
+expected tables present. During the verified run the spatial probe reported `storage_mode: postgis`
+with five geometry columns and five GiST indexes; after the Smart App Control block described above,
+the same intact database reports `geojson-fallback`. The ML probe reports the real FloodNet-trained
+artifact. The same database can also be reached without PostGIS (port 5432, the Windows service); the
+application then reports the GeoJSON fallback and never claims native indexing.
 
 ### Backup and restore (PostgreSQL)
 
@@ -392,7 +458,7 @@ Use the full path to your PostgreSQL `bin` directory, or add it to `PATH`.
 `pg_dump` prompts for the password, or set `$env:PGPASSWORD` for the session. Backups contain demo
 data only; they must still be stored outside version control (`.dump`, `.sql` and `backups/` are not
 committed). After restoring, point `DATABASE_URL` at the restored database and confirm the revision
-with `alembic current` (it should report `0003_integrity_constraints (head)`).
+with `alembic current` (it should report `0005_postgis_spatial_layer (head)`).
 
 ### Reset the demo database
 
@@ -420,8 +486,9 @@ See [docs/ER_DIAGRAM.md](docs/ER_DIAGRAM.md) for the complete entity-relationshi
 
 ## 9. Prediction engine - what it is and is not
 
-The active engine is **`explainable-weighted-v1`**, a deterministic weighted index, not machine
-learning.
+The default engine is **`explainable-weighted-v1`**, a deterministic weighted index, not machine
+learning. An optional classifier can be selected per request with `engine=ml` when an artefact is
+present.
 
 Inputs (8): rainfall intensity, rainfall duration, water level relative to flood stage, rate of
 rise, soil saturation, terrain elevation, drainage capacity and land-use runoff coefficient.
@@ -431,15 +498,38 @@ rise, soil saturation, terrain elevation, drainage capacity and land-use runoff 
 - Risk categories: LOW, MODERATE, HIGH, CRITICAL.
 - Affected zones combine stored zone risk tiers with straight-line proximity; this is not flood
   routing.
-- Predictions are stored as `SCENARIO` provenance.
+- Baseline predictions are stored as `SCENARIO` provenance. ML results additionally carry
+  `ML-INFERRED` provenance, the model name, class probabilities and the dataset/limitation warning.
 
 ### Scikit-learn pipeline
 
-`backend/ml/train_risk_model.py` is a **separate training pipeline** for future work with a suitable
-labelled regional dataset. It performs real train/test evaluation when data is supplied.
+`backend/ml/train_risk_model.py` trains Logistic Regression, Random Forest and Gradient Boosting and
+selects the winner by mean cross-validated macro F1 on the training window. `GET /api/ml/status`
+returns the model card, per-model metrics, the dataset provenance and the honest limitations.
 
-**No trained model, accuracy figure or validated metric is claimed.** The API reports the ML status
-honestly. See `backend/ml/README.md`.
+The deployed model is trained on a **real, observed dataset** built by
+`backend/ml/build_floodnet_dataset.py`:
+
+- **Labels:** NYC Open Data `aq7i-eu5q` — FloodNet street-flood events measured by NYC DEP sensors
+  (maximum depth per sensor-day). `LOW` = no recorded event, then `MODERATE` (<4 in), `HIGH`
+  (4–12 in), `CRITICAL` (≥12 in).
+- **Features:** Open-Meteo ERA5-Land daily weather per borough (`rainfall_intensity_mm_hr`,
+  `rainfall_duration_hours`, `rainfall_total_mm`, `soil_saturation_pct`).
+- **Size:** 12,040 labelled sensor-days from 322 sensors across five boroughs (2020-11-16 →
+  2026-11-20), with seeded negative sampling at 3:1 and no synthetic rows.
+- **Split:** temporal holdout — train on dates < 2025-01-01 (4,100 rows), test on 2025-01-01 onward
+  (7,940 rows). Cross-validation is `GroupKFold(5)` grouped by date so one storm cannot appear on
+  both sides of a fold.
+
+Recorded result of the last training run (selected `random_forest`): CV macro F1 `0.2973 ± 0.0279`,
+holdout accuracy `0.6752`, balanced accuracy `0.3001`, macro F1 `0.3003`. Logistic Regression reached
+CV F1 `0.2893` and Gradient Boosting `0.2563`. These are real results on a real dataset, and they are
+**modest**: daily weather explains only part of street flooding, rare classes are hard to separate,
+and a day without a sensor detection is not proof that no flooding occurred. The numbers are not an
+operational forecast claim and the weighted explainable engine remains the default.
+
+See `backend/ml/README.md`, `ml/data/floodnet_dataset_provenance.json` and the model card for the
+source hashes, licenses and caveats.
 
 ### Simulator
 
@@ -458,8 +548,11 @@ Base prefix: `/api`. The complete reference, role matrix and request examples ar
 |--------|------|---------|
 | GET | `/health` | Service, database and PostGIS status |
 | GET | `/system/info` | Build metadata and honest status lists |
+| GET | `/system/status` | Unified capability/verification object (spatial, ML, live data, notifications, ingestion) |
 | POST | `/auth/login` | JSON JWT login |
 | POST | `/auth/token` | OAuth2 password-form login for Swagger |
+| POST | `/auth/refresh` | Rotate a refresh token; replay revokes the family |
+| POST | `/auth/logout` | Revoke the presented refresh token |
 | GET | `/auth/me` | Current user |
 | GET | `/dashboard/summary` | Aggregated command data |
 | GET | `/stations` | Stations with latest readings |
@@ -467,17 +560,32 @@ Base prefix: `/api`. The complete reference, role matrix and request examples ar
 | GET | `/sensor-readings/export` | CSV export |
 | GET | `/flood-zones` | Flood zone list |
 | GET | `/map/geojson` | Combined GeoJSON feature collection |
+| GET | `/map/spatial/capabilities` | PostGIS or GeoJSON engine, layer and index status |
+| GET | `/map/spatial/zones` | Zones intersecting a bbox, radius or risk level |
+| GET | `/map/spatial/nearest` | Nearest zones, stations and shelters to a point |
+| GET | `/map/spatial/zones/{zone_id}/features` | Stations and shelters intersecting a zone |
+| GET | `/map/spatial/nearby-reports` | Citizen reports within a radius |
+| GET | `/map/spatial/coverage` | Per-zone station, shelter and report coverage |
+| POST | `/map/spatial/validate-geometry` | Validate a GeoJSON geometry |
 | GET | `/shelters`, `/response-units`, `/evacuation-routes`, `/incidents` | Emergency operations |
-| POST | `/predictions/run` | Explainable prediction (any signed-in role) |
+| POST | `/predictions/run?engine=baseline|ml` | Explainable or optional ML prediction (any signed-in role) |
 | GET | `/predictions/methodology` | Weights, thresholds, limitations |
+| GET | `/ml/status` | Model card, metrics, provenance and artefacts |
 | POST | `/simulations/run` | Scenario simulation (any signed-in role) |
 | GET | `/advisories` | Advisory history |
 | POST | `/advisories` | Create advisory (admin/responder) |
 | POST | `/advisories/{id}/acknowledge` | Acknowledge an advisory |
-| GET/POST | `/citizen-reports` | Community reporting |
+| POST | `/notifications/advisories/{id}/dispatch` | Sandbox email/SMS dispatch (admin/responder) |
+| GET | `/notifications/status` | Provider mode, sandbox counters and policy |
+| GET | `/citizen-reports` | Community reporting |
 | PATCH | `/citizen-reports/{id}` | Verify/reject (admin/responder) |
 | GET | `/data-sources` | Adapter registry |
+| POST | `/data-sources/{adapter}/sync` | Run a live or simulated adapter (admin/responder) |
+| GET | `/data-sources/health` | Unified provider and sensor-freshness health |
 | POST | `/data-sources/simulated-sensors/sync` | Generate synthetic readings (admin/responder) |
+| GET | `/ingest/status` | Ingestion auth mode and limits |
+| POST | `/ingest/readings` | Authenticated IoT batch with idempotency receipts |
+| GET | `/data-management/stats` | Inventory, provenance and capability summary |
 
 ---
 
@@ -503,18 +611,30 @@ Base prefix: `/api`. The complete reference, role matrix and request examples ar
   and viewers. The viewer role receives `403` from every write endpoint.
 - `.env` files are ignored by Git. Only `.env.example` templates are tracked, and they contain
   placeholders, not real credentials.
+- Refresh tokens are stored as hashes, rotated on every use, and bound to a token family. Replaying
+  an already-rotated token revokes the whole family; the frontend retries a request once after a
+  successful silent refresh.
+- Login failures are counted per account: repeated failures trigger a temporary lockout, and the
+  in-process rate limiter applies per-IP limits to auth and write routes. Both are configurable.
+- IoT ingestion accepts either the shared `INGEST_API_KEY` header or an `ADMIN`/`RESPONDER` bearer
+  token. Batches are validated for clock skew, age, enum values and range, then deduplicated with a
+  SHA-256 receipt over station, timestamp and external id.
+- Notification delivery is sandbox-first. Email is written to a local `.eml` outbox and SMS to a
+  JSONL mock sink. Live sending requires both `NOTIFICATION_LIVE_SEND=true` and a complete SMTP
+  configuration; otherwise live channels are reported as not configured.
 - `docker-compose.yml` uses local demonstration defaults and can be overridden with environment
-  variables.
-- There is no audit-log table yet; predictions and simulations retain `created_by`, but destructive
-  admin actions are not recorded beyond standard timestamps. This is listed as future scope.
-- The demo has no refresh-token rotation, rate limiting or account lockout. It is not
-  production-hardened.
+  variables. Credentials there are not production secrets.
+- There is no audit-log table yet; predictions, simulations, notifications and sync runs retain
+  provenance and timestamps, but destructive admin actions are not recorded beyond standard fields.
+  This is listed as future scope.
+- The rate limiter is in-process, so it is per replica rather than shared. It is not a substitute for
+  an edge gateway or a distributed store.
 
 ### Environment files
 
 | Template | Copy to | Important values |
 |---|---|---|
-| `.env.example` | `backend/.env` | `DATABASE_URL`, `SECRET_KEY`, `CORS_ORIGINS` |
+| `.env.example` | `backend/.env` | `DATABASE_URL`, `SECRET_KEY`, `CORS_ORIGINS`, provider toggles, `INGEST_API_KEY`, SMTP and notification sandbox paths |
 | `frontend/.env.example` | `frontend/.env` | `VITE_API_BASE_URL=/api` |
 
 `.gitignore` covers `.env`, virtual environments, `node_modules`, build output, caches, local
@@ -538,13 +658,17 @@ cd C:\me\code\floodsafe3
 docker compose up --build
 ```
 
-Then open <http://localhost:5173>. The API would be available at <http://localhost:8000/docs>.
+Then open <http://localhost:5173>. The API is available at <http://localhost:8000/docs>.
 
 Notes:
 
 - The Compose database uses the `postgis/postgis:16-3.4` image, so the optional spatial path is
   available in containers.
-- On first start the backend container applies migrations and seeds data.
+- Seed data and migrations run automatically on first start; every service has a healthcheck.
+- The backend image runs as a non-root user. The frontend nginx config adds security headers, proxies
+  `/api`, serves the SPA fallback and exposes `/healthz`.
+- An optional Redis service is available behind the `cache` profile; the app does not require it.
+- A named volume keeps the sandbox notification outbox outside the container.
 - Docker Desktop must be installed.
 - **This stack was not executed during the verification run.** Do not report it as tested until it
   has actually been started on the target machine.
@@ -553,24 +677,53 @@ Notes:
 
 If Docker is unavailable, use the native Windows instructions in section 6.
 
+### Render (GitHub-connected, Blueprint already prepared)
+
+The repository root contains `render.yaml`, which defines a FastAPI web service, a Vite static site
+and a managed PostgreSQL 16 database with generated secrets, health checks, SPA rewrites, migrations
+on boot and a sandbox notification default.
+
+- Full step-by-step guide: [`docs/RENDER_DEPLOYMENT.md`](docs/RENDER_DEPLOYMENT.md).
+- The Blueprint assumes the hostnames `floodsafe-api.onrender.com` and `floodsafe-web.onrender.com`;
+  if Render assigns different names, update `CORS_ORIGINS` and `VITE_API_BASE_URL` and redeploy.
+- Render's managed PostgreSQL has no PostGIS, so the hosted GIS layer reports the GeoJSON fallback.
+- Trained ML artifacts are git-ignored, so the hosted ML engine reports `available: false` and the
+  weighted engine remains active unless an artifact is supplied.
+- **The Blueprint has not been executed from this machine.** No live deployment, build log or hosted
+  health check is claimed until it is run in the Render dashboard.
+
 ---
 
 ## 13. Remaining limitations
 
-- **PostGIS is not installed locally.** The portable JSON GeoJSON fallback is active and the API
-  reports `postgis: false`.
+- **PostGIS is enabled on the local PostgreSQL 16 cluster** (user-space install, port 5433) and the
+  native spatial queries are verified against the real tables. Render's managed PostgreSQL does not
+  ship PostGIS, so a hosted deployment reports the GeoJSON fallback unless an external PostGIS database
+  is supplied. The fallback is fully functional and always disclosed in API responses.
 - **Docker Compose has not been executed locally.** It is included for reproducibility but is not
   claimed as verified.
-- **No live weather, satellite, DEM, municipal GIS or historical flood feed is connected.**
-  Adapter stubs return `NOT CONFIGURED`.
-- **No trained machine-learning model or accuracy metric is claimed.**
+- **The Render Blueprint is prepared but not executed.** `render.yaml` and
+  `docs/RENDER_DEPLOYMENT.md` describe the exact resources; no hosted build or live URL is claimed
+  until the deploy is run from the Render dashboard.
+- **Live adapters depend on public, keyless services.** Open-Meteo, NASA POWER, NASA GIBS metadata and
+  USGS NWIS were reachable during development, but they are external dependencies and can rate-limit
+  or change. DEM, urban GIS and historical-flood adapters remain explicit `NOT CONFIGURED` stubs.
+- **The ML artefact is trained on real but modest data.** Labels are observed FloodNet sensor
+  detections and features are ERA5-Land weather; the temporal-holdout macro F1 is around `0.30`.
+  Daily weather explains only part of street flooding, rare classes are hard to separate, and source
+  false negatives inflate apparent skill. This is not a validated operational flood model.
 - **The simulator is conceptual**, not a calibrated hydrodynamic model.
-- **CAP XML is a preview only.** No SMS, email or cell-broadcast gateway is connected.
+- **CAP XML is a preview only.** Email and SMS are sandboxed; no cell-broadcast or authority gateway
+  is connected, and `POST /notifications/...` never contacts a live provider by default.
+- **The IoT ingestion endpoint has no device provisioning or certificate management.** It uses a
+  shared key or operator JWT and SHA-256 idempotency receipts, not mTLS.
 - The API requires `SECRET_KEY` outside development. In development a weak or missing secret is
   replaced with an ephemeral random value and a warning is logged, so tokens reset on restart; set a
   strong `SECRET_KEY` in `backend/.env` for stable sessions.
-- There is no audit-log table yet. Predictions and simulations record `created_by`, but destructive
-  admin actions are not separately journalled.
+- The rate limiter and lockout counters are in-process. In a multi-replica deployment they need a
+  shared store; this is not implemented.
+- There is no audit-log table yet. Predictions and simulations record `created_by`, and notification /
+  sync runs keep their own records, but destructive admin actions are not separately journalled.
 - The frontend bundle still includes a large charting library; charts load only with pages that
   use them, but further trimming would require replacing or narrowing that dependency.
 - Leaflet tiles require internet access to OpenStreetMap; GeoJSON features still render without
@@ -595,8 +748,21 @@ automatically in development.
 Use `npm ci --legacy-peer-deps` (or `npm install --legacy-peer-deps`).
 
 **PostGIS notice during migration**  
-Expected if PostGIS is not installed. The migration is non-fatal; the app uses the GeoJSON
-fallback.
+Expected when the target PostgreSQL has no PostGIS extension. Migration `0005` is guarded and
+non-fatal; the app reports the GeoJSON fallback and keeps all spatial features working.
+
+**PostGIS reports `could not load library ... postgis-3.dll` / an Application Control policy block**  
+Windows Smart App Control (or another code-integrity policy) can block the unsigned PostGIS DLL even
+though the extension is registered. The API detects this and reports `geojson-fallback`; it does not
+return 503 and no data is lost. To restore native spatial SQL, do one of the following:
+
+- allow the DLL in Windows Security (App & browser control → Smart App Control) if your Windows
+  edition permits turning it off, then restart the cluster;
+- run PostgreSQL/PostGIS in Docker or WSL and point `DATABASE_URL` at it;
+- use a managed PostgreSQL with PostGIS and set `DATABASE_URL` plus `POSTGIS_REQUIRED=true`.
+
+The geometry columns, GiST indexes and sync triggers remain in the 5433 database; only the shared
+library load is blocked.
 
 **Map tiles do not appear**  
 Leaflet tiles require internet access to OpenStreetMap. The GeoJSON features still render over the
@@ -605,25 +771,48 @@ blank tile canvas.
 **Demo telemetry looks old**  
 Run `python -m app.database.refresh` from `backend` to shift synthetic timestamps forward.
 
+**pytest exits with `OpenBLAS error: Memory allocation still failed`**  
+The numeric libraries cannot reserve their default thread stacks on a low-memory machine. Set
+`$env:OPENBLAS_NUM_THREADS='1'` and `$env:OMP_NUM_THREADS='1'` before running pytest.
+
+**`/ml/status` reports no artefact**  
+Rebuild the real dataset and train from `backend` (Open-Meteo needs network access):
+
+```powershell
+$env:OPENBLAS_NUM_THREADS='1'; $env:OMP_NUM_THREADS='1'
+.\.venv\Scripts\python.exe -m ml.build_floodnet_dataset
+.\.venv\Scripts\python.exe -m ml.train_risk_model `
+  --dataset ml/data/floodnet_nyc_daily.csv `
+  --features rainfall_intensity_mm_hr,rainfall_duration_hours,rainfall_total_mm,soil_saturation_pct `
+  --time-column date --split-date 2025-01-01 --group-column date `
+  --dataset-name "NYC FloodNet street flooding 2020-2026 + Open-Meteo ERA5-Land" `
+  --dataset-source "NYC Open Data aq7i-eu5q / kb2e-tjy3 + Open-Meteo archive-api" `
+  --dataset-license "NYC Open Data Terms of Use + CC BY 4.0"
+```
+
+The generated data and artifacts are git-ignored; the model card records the source hashes,
+the temporal holdout and the label caveats.
+
+**Notification history is empty after dispatch**  
+Check `backend/var/notifications/` for the `.eml` outbox and JSONL sink. Live sending stays disabled
+unless `NOTIFICATION_LIVE_SEND=true` and SMTP settings are complete.
+
 ---
 
 ## 15. Publishing to GitHub
 
-The repository is initialised but no commits were created during preparation. Review the file list,
-then publish when ready:
+The base project is already committed as `84ab9bd` on `origin/main`. The platform-extension work
+described in this README is **intentionally left uncommitted** in the working tree so it can be
+reviewed before publication. Inspect and commit it separately:
 
 ```powershell
 cd C:\me\code\floodsafe3
 
-git init
-git add .
 git status
-git commit -m "Initial commit: FloodSafe academic flood-risk management system"
-git branch -M main
-
-# Create an empty GitHub repository, then use its URL:
-git remote add origin https://github.com/<your-username>/floodsafe.git
-git push -u origin main
+git diff --stat
+git add <reviewed files>
+git commit -m "Add live providers, ML registry, IoT ingestion and notification sandbox"
+git push origin main
 ```
 
 Before pushing, confirm that `backend/.env`, `frontend/.env`, `node_modules`, `.venv`, `dist` and
@@ -634,7 +823,8 @@ local databases are not staged. The tracked templates are `.env.example` and
 
 ## 16. Academic note
 
-This project demonstrates full-stack engineering, explainable risk modelling, geospatial data
-handling, role-based workflows and honest data provenance. It is intended for coursework,
-demonstration and further research. It must not be used to make real emergency-management
+This project demonstrates full-stack engineering, explainable risk modelling, optional supervised
+learning with honest evaluation, geospatial data handling, authenticated ingestion, sandbox
+notification delivery, role-based workflows and honest data provenance. It is intended for
+coursework, demonstration and further research. It must not be used to make real emergency-management
 decisions.

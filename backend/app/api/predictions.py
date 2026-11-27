@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.core.constants import DISCLAIMER
@@ -9,10 +9,12 @@ from app.database.session import get_db
 from app.models import FloodPrediction, FloodZone, MonitoringStation, SensorReading, SimulationRun, User
 from app.prediction.engine import (
     ENGINE_VERSION,
+    RISK_COLORS,
     SIMULATION_ENGINE_VERSION,
     THRESHOLDS,
     WEIGHTS,
     assess,
+    categorize,
     simulate,
 )
 from app.schemas.common import Page
@@ -25,6 +27,7 @@ from app.schemas.prediction import (
     SimulationOut,
     SimulationResult,
 )
+from app.services import ml_registry
 
 router = APIRouter(tags=["Prediction & Simulation"])
 
@@ -58,12 +61,32 @@ def prediction_features() -> dict:
             {"key": "land_use_runoff_coefficient", "label": "Land-use runoff coefficient", "unit": "0-1"},
         ],
         "engine": ENGINE_VERSION,
-        "note": "Inputs are combined by a transparent weighted index. No trained ML model is active.",
+        "note": (
+            "Inputs are combined by a transparent weighted index by default. An optional "
+            "Scikit-learn engine is available only when a trained artifact exists."
+        ),
     }
 
 
 @router.get("/predictions/methodology", response_model=MethodologyOut, summary="Explain risk methodology")
 def methodology() -> MethodologyOut:
+    ml = ml_registry.status()
+    if ml.get("available"):
+        ml_status = (
+            f"An optional trained classifier is available ({ml.get('selected_model')}) with "
+            f"dataset provenance {ml.get('dataset', {}).get('provenance')}. "
+            + (
+                "It was trained on synthetic labels, so its metrics are a pipeline smoke test and "
+                "are not validation of real flood-forecast skill."
+                if ml.get("synthetic")
+                else "Independent external validation is still required before operational use."
+            )
+        )
+    else:
+        ml_status = (
+            "No trained ML artifact is loaded. The deterministic weighted index is the active "
+            "engine; the Scikit-learn pipeline is included and documented in backend/ml."
+        )
     return MethodologyOut(
         name="FloodSafe explainable weighted-index baseline",
         version=ENGINE_VERSION,
@@ -83,20 +106,18 @@ def methodology() -> MethodologyOut:
         limitations=[
             "Weighted-index baseline, not a calibrated hydrodynamic or hydrological forecast.",
             "Weights are transparent engineering assumptions for an academic prototype.",
-            "No trained ML model is used; the Scikit-learn pipeline is for future labelled data only.",
+            "Optional ML output is labelled separately and never replaces the explainable factor breakdown.",
             "Affected-zone selection combines stored zone tiers with straight-line proximity, not flood routing.",
             "Results must not be used for real emergency decisions.",
         ],
-        ml_status=(
-            "No trained production model. A separate Scikit-learn pipeline is included in backend/ml; "
-            "it requires a suitable labelled dataset and does not claim validated metrics."
-        ),
+        ml_status=ml_status,
     )
 
 
 @router.post("/predictions/run", response_model=PredictionResult, summary="Run explainable risk prediction")
 def run_prediction(
     payload: RiskInput,
+    engine: str = Query(default="baseline", pattern="^(baseline|ml)$"),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> PredictionResult:
@@ -122,6 +143,49 @@ def run_prediction(
         station.latitude if station else None,
         station.longitude if station else None,
     )
+
+    engine_version = ENGINE_VERSION
+    provenance = "SCENARIO"
+    if engine == "ml":
+        if ml_registry.load_artifact() is None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "The ML engine is not available. Train a model under backend/ml or use "
+                    "engine=baseline."
+                ),
+            )
+        try:
+            ml_output = ml_registry.predict(data.model_dump(mode="json"))
+        except RuntimeError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+        midpoints = {"LOW": 12.5, "MODERATE": 37.5, "HIGH": 62.5, "CRITICAL": 87.5}
+        risk_index = sum(
+            midpoints.get(label, 50.0) * probability
+            for label, probability in ml_output["probabilities"].items()
+        )
+        category = categorize(risk_index)
+        result.risk_score = round(risk_index, 2)
+        result.risk_category = category
+        result.risk_color = RISK_COLORS[category]
+        result.engine = f"ml-{ml_output['model']}"
+        result.data_provenance = "ML-INFERRED"
+        result.model = {
+            **ml_output,
+            "risk_index": round(risk_index, 2),
+            "risk_index_rule": (
+                "Probability-weighted severity index using class midpoints "
+                "LOW=12.5, MODERATE=37.5, HIGH=62.5, CRITICAL=87.5."
+            ),
+            "factor_breakdown_source": (
+                "The factor list remains the transparent baseline decomposition and is shown "
+                "for explainability; it is not the classifier's feature attribution."
+            ),
+        }
+        engine_version = result.engine
+        provenance = "ML-INFERRED"
+
     prediction = FloodPrediction(
         station_id=payload.station_id,
         inputs=data.model_dump(mode="json"),
@@ -130,8 +194,8 @@ def run_prediction(
         factors=[factor.model_dump() for factor in result.factors],
         affected_zones=[zone.model_dump() for zone in result.affected_zones],
         actions=result.actions,
-        engine=ENGINE_VERSION,
-        data_provenance="SCENARIO",
+        engine=engine_version,
+        data_provenance=provenance,
         created_by=user.full_name,
     )
     db.add(prediction)

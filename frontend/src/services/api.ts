@@ -46,11 +46,81 @@ const STATUS_MESSAGES: Record<number, string> = {
   503: 'The API is temporarily unavailable, often because the database is unreachable. Retry shortly.',
 };
 
-function getToken(): string | null {
-  return localStorage.getItem('floodsafe_token');
+const TOKEN_KEY = 'floodsafe_token';
+const REFRESH_KEY = 'floodsafe_refresh_token';
+const AUTH_PATHS = ['/auth/login', '/auth/token', '/auth/refresh', '/auth/logout'];
+
+let refreshInFlight: Promise<boolean> | null = null;
+let authLostHandler: (() => void) | null = null;
+
+export function getToken(): string | null {
+  return localStorage.getItem(TOKEN_KEY);
 }
 
-export async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+export function getRefreshToken(): string | null {
+  return localStorage.getItem(REFRESH_KEY);
+}
+
+export function storeSession(accessToken: string, refreshToken?: string | null): void {
+  localStorage.setItem(TOKEN_KEY, accessToken);
+  if (refreshToken) localStorage.setItem(REFRESH_KEY, refreshToken);
+}
+
+export function clearSession(): void {
+  localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(REFRESH_KEY);
+}
+
+/** Called once when a refresh attempt fails, so the UI can clear the user. */
+export function setAuthLostHandler(handler: (() => void) | null): void {
+  authLostHandler = handler;
+}
+
+function notifyAuthLost(): void {
+  authLostHandler?.();
+}
+
+/**
+ * Rotate the refresh token exactly once across concurrent 401 responses.
+ * Resolves true when a new access token was stored.
+ */
+async function refreshSession(): Promise<boolean> {
+  const refreshToken = getRefreshToken();
+  if (!refreshToken) return false;
+  if (refreshInFlight) return refreshInFlight;
+
+  refreshInFlight = (async () => {
+    try {
+      const response = await fetch(`${BASE_URL}/auth/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refresh_token: refreshToken }),
+      });
+      if (!response.ok) {
+        clearSession();
+        notifyAuthLost();
+        return false;
+      }
+      const payload = (await response.json()) as { access_token?: string; refresh_token?: string | null };
+      if (!payload.access_token) {
+        clearSession();
+        notifyAuthLost();
+        return false;
+      }
+      storeSession(payload.access_token, payload.refresh_token);
+      return true;
+    } catch {
+      // Network failure is not proof that the refresh token is invalid.
+      return false;
+    } finally {
+      refreshInFlight = null;
+    }
+  })();
+
+  return refreshInFlight;
+}
+
+export async function request<T>(path: string, options: RequestInit = {}, allowRefresh = true): Promise<T> {
   const headers = new Headers(options.headers);
   if (!(options.body instanceof FormData)) {
     headers.set('Content-Type', 'application/json');
@@ -66,6 +136,16 @@ export async function request<T>(path: string, options: RequestInit = {}): Promi
       0,
       `Cannot reach the FloodSafe API at ${BASE_URL}. Confirm the backend is running on port 8000 and that CORS allows this origin.`,
     );
+  }
+
+  if (response.status === 401 && allowRefresh && !AUTH_PATHS.some((authPath) => path.startsWith(authPath))) {
+    if (await refreshSession()) {
+      const retryHeaders = new Headers(options.headers);
+      if (!(options.body instanceof FormData)) retryHeaders.set('Content-Type', 'application/json');
+      const freshToken = getToken();
+      if (freshToken) retryHeaders.set('Authorization', `Bearer ${freshToken}`);
+      return request<T>(path, { ...options, headers: retryHeaders }, false);
+    }
   }
 
   if (response.status === 204) return undefined as T;

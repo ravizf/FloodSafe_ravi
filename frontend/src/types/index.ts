@@ -16,6 +16,8 @@ export interface LoginResponse {
   access_token: string;
   token_type: string;
   user: User;
+  refresh_token?: string | null;
+  refresh_expires_in?: number | null;
 }
 
 export interface Page<T> {
@@ -301,6 +303,11 @@ export interface PredictionResult {
   data_provenance: string;
   disclaimer: string;
   inputs: Record<string, unknown>;
+  model?: (MlPrediction & {
+    risk_index?: number;
+    risk_index_rule?: string;
+    factor_breakdown_source?: string;
+  }) | null;
   created_at: string | null;
   prediction_id: number | null;
 }
@@ -419,6 +426,9 @@ export interface DataSource {
   provenance: string;
   configured: boolean;
   capabilities: string[];
+  enabled?: boolean;
+  mode?: string;
+  keyless?: boolean;
 }
 
 export interface DataStats {
@@ -455,4 +465,136 @@ export interface Methodology {
   normalization: Record<string, string>;
   limitations: string[];
   ml_status: string;
+}
+
+export interface DataSourceHealthItem extends DataSource {
+  enabled: boolean;
+  mode: string;
+  keyless?: boolean;
+  health_status: string;
+  last_run_at: string | null;
+  last_run_status: string | null;
+  last_latency_ms: number | null;
+  last_records_created: number | null;
+  last_detail: string | null;
+}
+
+export interface SourceHealth {
+  generated_at: string;
+  overall: 'OK' | 'ATTENTION';
+  items: DataSourceHealthItem[];
+  live_providers: Record<string, unknown>;
+  sensor_freshness: {
+    latest_reading_at: string | null;
+    age_hours: number | null;
+    status: 'FRESH' | 'STALE' | 'HISTORICAL' | 'NO_DATA';
+    fresh_within_hours: number;
+    stale_after_hours: number;
+    note: string;
+  };
+  provenance_policy: string;
+}
+
+export interface MlModelScore {
+  model_name: string;
+  cv_f1_macro_mean: number | null;
+  cv_f1_macro_std: number | null;
+  holdout: {
+    accuracy: number | null;
+    balanced_accuracy: number | null;
+    precision_macro: number | null;
+    recall_macro: number | null;
+    f1_macro: number | null;
+    f1_weighted: number | null;
+  };
+}
+
+export interface MlStatus {
+  available: boolean;
+  enabled: boolean;
+  artifacts_dir: string;
+  artifacts: { name: string; bytes: number }[];
+  selected_model?: string | null;
+  trained_at?: string | null;
+  dataset?: {
+    name?: string | null;
+    source?: string | null;
+    license?: string | null;
+    provenance?: string | null;
+    rows?: number | null;
+    class_distribution?: Record<string, number> | null;
+  } | null;
+  synthetic?: boolean;
+  warning?: string | null;
+  limitations?: string[];
+  selection_rule?: string | null;
+  models?: MlModelScore[];
+  active_engine: string;
+  labels?: string[];
+  note?: string;
+  reason?: string;
+}
+
+export interface MlPrediction {
+  available: boolean;
+  predicted_risk: RiskLevel;
+  confidence: number;
+  probabilities: Record<string, number>;
+  model: string;
+  trained_at: string | null;
+  dataset_provenance: string;
+  dataset_name: string | null;
+  synthetic: boolean;
+  warning: string | null;
+  class_order: string[];
+}
+
+export interface IngestStatus {
+  configured: boolean;
+  api_key_configured: boolean;
+  accepted_auth: string[];
+  max_batch_size: number;
+  max_clock_skew_minutes: number;
+  max_age_days: number;
+  idempotency: string;
+  note: string;
+}
+
+export interface NotificationStatus {
+  status_counts: Record<string, number>;
+  channel_counts: Record<string, number>;
+  total: number;
+  max_attempts: number;
+  live_send_enabled: boolean;
+  policy: string;
+  providers: {
+    email: {
+      configured_provider: string;
+      effective_provider: string;
+      live_ready: boolean;
+      live_send_enabled: boolean;
+      smtp_configured: boolean;
+      sandbox_outbox: string;
+    };
+    sms: {
+      configured_provider: string;
+      effective_provider: string;
+      live_ready: boolean;
+      live_send_enabled: boolean;
+      note: string;
+    };
+  };
+}
+
+export interface PlatformCapability {
+  status: string;
+  detail?: string | null;
+  blocker?: string | null;
+}
+
+export interface PlatformStatus {
+  generated_at: string;
+  environment: string;
+  capabilities: Record<string, PlatformCapability & Record<string, unknown>>;
+  disclaimer: string;
 }

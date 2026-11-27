@@ -1,59 +1,113 @@
-# Optional local demonstration stack.
+# FloodSafe local demonstration stack.
 #
-# This stack was NOT executed during the academic verification run.
-# Do not describe it as verified until `docker compose up --build` succeeds
-# on the target machine.
+# Verification status: NOT EXECUTED on the development machine because Docker
+# is not installed. Do not describe this stack as verified until
+# `docker compose up --build` succeeds on the target host.
 #
-# All credentials below are local demonstration defaults. Override them in
-# your shell or a private Compose env file for any shared environment:
-#   $env:POSTGRES_PASSWORD = "..."
-#   $env:SECRET_KEY = "..."
+# ALL credentials below are local demonstration defaults. Override them through
+# a private Compose env file; never commit real credentials.
+#
+#   Copy .env.example to .env and set SECRET_KEY at minimum:
+#     python -c "import secrets; print(secrets.token_urlsafe(48))"
+#
+# The default database image includes PostGIS. A stock PostgreSQL server also
+# works: the API reports `geojson-fallback` and all spatial predicates run in
+# Python instead.
 
 services:
   db:
     image: postgis/postgis:16-3.4
     container_name: floodsafe-db
+    restart: unless-stopped
     environment:
-      POSTGRES_DB: floodsafe
-      POSTGRES_USER: postgres
+      POSTGRES_DB: ${POSTGRES_DB:-floodsafe}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
     ports:
-      - "5432:5432"
+      - "${POSTGRES_PORT:-5432}:5432"
     volumes:
       - floodsafe_pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d floodsafe"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-floodsafe}"]
       interval: 5s
       timeout: 5s
-      retries: 12
+      retries: 20
+    # Conservative defaults for a demonstration laptop.
+    shm_size: 256mb
 
   backend:
     build:
       context: ./backend
     container_name: floodsafe-api
+    restart: unless-stopped
     environment:
-      DATABASE_URL: postgresql+psycopg2://postgres:${POSTGRES_PASSWORD:-postgres}@db:5432/floodsafe
-      # SECRET_KEY is intentionally required: copy .env.example to a private
-      # Compose env file and set a random value. The API rejects placeholders.
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-floodsafe}
       SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY to a strong random value before starting the stack}
-      ENVIRONMENT: development
-      CORS_ORIGINS: http://localhost:5173,http://127.0.0.1:5173
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
       SEED_ON_STARTUP: "false"
       SQL_ECHO: "false"
+      # Optional PostGIS: the default image provides it. Set false on a stock
+      # PostgreSQL server to make the fallback explicit.
+      POSTGIS_REQUIRED: "false"
+      # Live providers are keyless. Ingestion requires either this key or an
+      # ADMIN/RESPONDER bearer token.
+      INGEST_API_KEY: ${INGEST_API_KEY:-}
+      # Sandbox notifications by default. Real email requires explicit opt-in.
+      NOTIFICATION_EMAIL_PROVIDER: ${NOTIFICATION_EMAIL_PROVIDER:-sandbox}
+      NOTIFICATION_SMS_PROVIDER: ${NOTIFICATION_SMS_PROVIDER:-mock}
+      NOTIFICATION_LIVE_SEND: ${NOTIFICATION_LIVE_SEND:-false}
+      NOTIFICATION_OUTBOX_DIR: /app/var/outbox
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_FROM: ${SMTP_FROM:-floodsafe-demo@example.invalid}
+      ML_ENABLED: ${ML_ENABLED:-true}
     ports:
-      - "8000:8000"
+      - "${API_PORT:-8000}:8000"
+    volumes:
+      - floodsafe_outbox:/app/var/outbox
     depends_on:
       db:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8000/api/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
 
   frontend:
     build:
       context: ./frontend
     container_name: floodsafe-web
+    restart: unless-stopped
     ports:
-      - "5173:80"
+      - "${WEB_PORT:-5173}:80"
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://localhost/ >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  # Optional shared cache / future distributed rate limiter. Not wired into the
+  # API yet, so it is opt-in and must not be described as active.
+  redis:
+    image: redis:7-alpine
+    container_name: floodsafe-cache
+    restart: unless-stopped
+    profiles: ["cache"]
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
 
 volumes:
   floodsafe_pgdata:
+  floodsafe_outbox:

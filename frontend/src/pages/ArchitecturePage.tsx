@@ -35,9 +35,11 @@ interface SystemInfo {
   geospatial_storage: string;
   implemented: string[];
   simulated: string[];
-  future_scope: string[];
+  not_configured?: string[];
+  future_scope?: string[];
   disclaimer: string;
   postgis: boolean;
+  spatial_storage_mode?: string;
 }
 
 const layers = [
@@ -65,48 +67,52 @@ const layers = [
     icon: BrainCircuit,
     tone: 'border-violet-500/25 bg-violet-500/[0.05]',
     iconTone: 'bg-violet-500/10 text-violet-300',
-    items: ['Eight-factor weighted risk score', 'Per-factor contribution breakdown', 'Conceptual rainfall–runoff scenario', 'Separate Scikit-learn training pipeline'],
+    items: ['Eight-factor weighted risk score', 'Per-factor contribution breakdown', 'Optional trained Scikit-learn classifier', 'Model card with real evaluation metrics'],
     tag: 'MIXED',
   },
   {
     title: 'Data layer',
-    subtitle: 'PostgreSQL 16 · Alembic · GeoJSON',
+    subtitle: 'PostgreSQL 16 · Alembic · GeoJSON / optional PostGIS',
     icon: Database,
     tone: 'border-orange-500/25 bg-orange-500/[0.05]',
     iconTone: 'bg-orange-500/10 text-orange-300',
-    items: ['Relational schema with migrations', 'Synthetic demo seed dataset', 'GeoJSON stored in JSON columns', 'Optional PostGIS migration'],
+    items: ['Relational schema with additive migrations', 'Synthetic demo seed dataset', 'PostGIS 3.7 spatial layer with GeoJSON fallback', 'Guarded PostGIS provisioning'],
     tag: 'IMPLEMENTED',
   },
   {
     title: 'Integration layer',
-    subtitle: 'Modular adapters with explicit stubs',
+    subtitle: 'Keyless public providers and explicit stubs',
     icon: Plug,
     tone: 'border-slate-500/25 bg-slate-500/[0.05]',
     iconTone: 'bg-slate-500/10 text-slate-300',
-    items: ['Simulated telemetry generator', 'Weather API interface stub', 'Satellite / DEM / GIS stubs', 'No external credentials configured'],
-    tag: 'SIMULATED',
+    items: ['Open-Meteo weather and rainfall', 'NASA POWER and GIBS metadata', 'USGS gauge observations', 'DEM / urban GIS / historical flood stubs'],
+    tag: 'MIXED',
   },
 ];
 
 const statusRows = [
-  { area: 'Authentication and roles', status: 'IMPLEMENTED', detail: 'bcrypt hashing, JWT bearer tokens, ADMIN / RESPONDER / VIEWER write protection.' },
+  { area: 'Authentication and roles', status: 'IMPLEMENTED', detail: 'bcrypt hashing, JWT bearer tokens, refresh rotation with reuse detection, lockout and rate limiting.' },
   { area: 'Station telemetry and CRUD', status: 'IMPLEMENTED', detail: 'Stations, readings, rainfall records, filtering, CSV export and manual entry.' },
   { area: 'Command dashboard', status: 'IMPLEMENTED', detail: 'Live aggregates from PostgreSQL with Recharts series and KPI cards.' },
-  { area: 'Tactical GIS map', status: 'IMPLEMENTED', detail: 'Leaflet map with zones, stations, shelters, units, routes and verified reports.' },
+  { area: 'Tactical GIS map', status: 'IMPLEMENTED', detail: 'Leaflet map plus bbox / radius / nearest spatial queries with PostGIS or GeoJSON predicates.' },
   { area: 'Explainable risk prediction', status: 'IMPLEMENTED', detail: 'Deterministic weighted index with factor contributions, thresholds and actions.' },
   { area: 'Surge scenario simulator', status: 'IMPLEMENTED', detail: 'Conceptual water balance, hourly timeline, stored scenario runs.' },
   { area: 'Emergency operations', status: 'IMPLEMENTED', detail: 'Incidents, persisted checklists, shelters, units and evacuation routes.' },
-  { area: 'CAP-inspired advisories', status: 'IMPLEMENTED', detail: 'Bilingual messages, acknowledgement and in-browser CAP XML preview.' },
+  { area: 'CAP-inspired advisories', status: 'IMPLEMENTED', detail: 'Bilingual messages, acknowledgement, CAP XML preview and sandbox dispatch.' },
   { area: 'Community reporting', status: 'IMPLEMENTED', detail: 'Public submissions with responder verification workflow.' },
-  { area: 'PostGIS spatial SQL', status: 'FALLBACK', detail: 'Extension not installed locally; geometry is stored as GeoJSON JSON documents.' },
-  { area: 'Live weather / satellite ingestion', status: 'FUTURE', detail: 'Adapters are interface stubs only. No external data is fetched.' },
-  { area: 'Trained ML model', status: 'FUTURE', detail: 'Scikit-learn pipeline exists, but no labelled dataset or validated model is claimed.' },
-  { area: 'Operational alert distribution', status: 'FUTURE', detail: 'No SMS, email or cell-broadcast gateway is connected.' },
+  { area: 'IoT ingestion', status: 'IMPLEMENTED', detail: 'Shared-key or ADMIN/RESPONDER batches with SHA-256 idempotency receipts and validation.' },
+  { area: 'Live provider adapters', status: 'IMPLEMENTED', detail: 'Keyless Open-Meteo, NASA POWER, NASA GIBS metadata and USGS gauge calls; outcomes recorded per run.' },
+  { area: 'PostGIS spatial SQL', status: 'IMPLEMENTED', detail: 'Verified on a local PostGIS 3.7 cluster with geometry columns, GiST indexes, sync triggers and native ST_* queries; the API falls back to GeoJSON when the extension is absent.' },
+  { area: 'Trained ML classifier', status: 'IMPLEMENTED', detail: 'Trained on observed NYC FloodNet labels and ERA5-Land features; temporal-holdout macro F1 is about 0.30, so it is not a validated flood forecast.' },
+  { area: 'Notification delivery', status: 'SANDBOX', detail: 'Email is written to a local outbox and SMS to a mock sink; live SMTP needs explicit opt-in.' },
+  { area: 'Operational alert distribution', status: 'FUTURE', detail: 'No cell-broadcast or authority-grade gateway is connected.' },
 ];
 
 const statusTone: Record<string, string> = {
   IMPLEMENTED: 'bg-green-500/10 text-green-400 ring-green-500/30',
+  VERIFIED: 'bg-green-500/10 text-green-400 ring-green-500/30',
   FALLBACK: 'bg-orange-500/10 text-orange-400 ring-orange-500/30',
+  SANDBOX: 'bg-violet-500/10 text-violet-300 ring-violet-500/30',
   SIMULATED: 'bg-violet-500/10 text-violet-300 ring-violet-500/30',
   FUTURE: 'bg-slate-500/10 text-slate-400 ring-slate-500/30',
 };
@@ -190,6 +196,7 @@ export function ArchitecturePage() {
                 { label: 'Database', value: `${health?.database_backend?.toUpperCase() ?? '—'} · ${health?.database ?? '—'}` },
                 { label: 'PostGIS', value: health?.postgis ? 'Installed' : 'Fallback (GeoJSON JSON)' },
                 { label: 'Prediction engine', value: info?.prediction_engine ?? '—' },
+                { label: 'ML artifact', value: info?.ml_status?.startsWith('Trained artifact') ? 'Loaded (optional)' : 'None loaded' },
                 { label: 'Simulation engine', value: info?.simulation_engine ?? '—' },
               ].map((item) => (
                 <div key={item.label} className="flex items-center justify-between gap-3 border-b border-white/[0.05] py-1.5 text-[10px] last:border-0">
@@ -209,7 +216,8 @@ export function ArchitecturePage() {
               {[
                 { icon: Lock, title: 'Password hashing', text: 'Direct bcrypt hashing; plaintext passwords are never stored.' },
                 { icon: GitBranch, title: 'Role-based access', text: 'Readers are public; writes require admin or responder roles.' },
-                { icon: FileCode2, title: 'Input validation', text: 'Pydantic schemas enforce ranges, enums and cross-field capacity rules.' },
+                { icon: FileCode2, title: 'Session security', text: 'Hashed refresh tokens rotate on use; replay revokes the whole token family.' },
+                { icon: ShieldCheck, title: 'Abuse controls', text: 'Login lockout, failure-based auth limits and explicit CORS origins.' },
               ].map((item) => (
                 <div key={item.title} className="flex items-start gap-2.5">
                   <item.icon size={13} className="mt-0.5 shrink-0 text-slate-500" />
@@ -221,8 +229,8 @@ export function ArchitecturePage() {
               ))}
             </div>
             <p className="mt-2 rounded-md border border-orange-500/15 bg-orange-500/[0.04] px-2.5 py-2 text-[9px] leading-relaxed text-orange-200/75">
-              Remaining production gaps: no refresh-token rotation, rate limiting or account lockout. The JWT secret must come from the environment and CORS
-              origins are explicit; review both before any real deployment.
+              Remaining production gaps: the in-process rate limiter is not shared across replicas, and there is no external identity provider or MFA. The JWT
+              secret must come from the environment and CORS origins are explicit; review both before any real deployment.
             </p>
           </Panel>
         </div>
@@ -322,7 +330,7 @@ export function ArchitecturePage() {
               {[
                 { icon: CheckCircle2, label: 'IMPLEMENTED', tone: 'text-green-400', text: 'Real code, real database persistence and automated tests.' },
                 { icon: FlaskConical, label: 'SIMULATED', tone: 'text-violet-400', text: 'Synthetic data or conceptual models, clearly labelled in the interface.' },
-                { icon: Construction, label: 'FUTURE SCOPE', tone: 'text-orange-400', text: 'Interfaces or documentation only; no capability is claimed.' },
+                { icon: Construction, label: 'NOT CONFIGURED', tone: 'text-orange-400', text: 'Requires credentials, data or infrastructure that is not present.' },
               ].map((item) => (
                 <div key={item.label} className="flex items-start gap-2.5">
                   <item.icon size={13} className={cn('mt-0.5 shrink-0', item.tone)} />
@@ -342,7 +350,7 @@ export function ArchitecturePage() {
           {[
             { title: 'Implemented', items: info.implemented, icon: CheckCircle2, tone: 'text-green-400', border: 'border-green-500/15' },
             { title: 'Simulated', items: info.simulated, icon: FlaskConical, tone: 'text-violet-400', border: 'border-violet-500/15' },
-            { title: 'Future scope', items: info.future_scope, icon: Construction, tone: 'text-orange-400', border: 'border-orange-500/15' },
+            { title: 'Not configured', items: info.not_configured ?? info.future_scope ?? [], icon: Construction, tone: 'text-orange-400', border: 'border-orange-500/15' },
           ].map((group) => (
             <Panel key={group.title} title={group.title} subtitle="Served by /system/info">
               <div className={cn('space-y-1.5 rounded-lg border p-2.5', group.border)}>

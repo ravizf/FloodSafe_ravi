@@ -2,8 +2,9 @@
 
 The production schema is defined by the SQLAlchemy models in `backend/app/models/` and the Alembic revisions in `backend/migrations/versions/`. This diagram reflects the implemented relational schema.
 
-- GeoJSON geometry is stored in portable `JSON` columns. When PostGIS is available, migration `0002_optional_postgis` adds optional geometry columns and GiST indexes; the application continues to use the JSON representation.
-- `users` are not linked by foreign keys to operational records. Names such as `issued_by`, `acknowledged_by`, `reviewed_by`, `assigned_to` and `created_by` are display/audit strings.
+- GeoJSON geometry is stored in portable `JSON` columns. When PostGIS is available, migration `0005_postgis_spatial_layer` adds geometry columns, GiST indexes and sync triggers; native spatial SQL is used only when the probe confirms the extension, otherwise the JSON representation is queried in Python.
+- Migration `0004_platform_extensions` adds the security, notification, ingestion and provider-audit tables shown below. It is additive: no existing table is dropped or rewritten, and its downgrade removes only the new tables.
+- `users` are linked to `refresh_tokens`; operational records keep display/audit strings rather than user foreign keys.
 - Check constraints enforce statuses, risk levels, ranges and capacity rules.
 
 ```mermaid
@@ -216,13 +217,99 @@ erDiagram
         datetime reviewed_at
     }
 
+    REFRESH_TOKENS {
+        int id PK
+        int user_id FK "users.id, CASCADE"
+        string token_hash UK "SHA-256 hash"
+        string family_id "rotation family"
+        datetime issued_at
+        datetime expires_at
+        datetime revoked_at
+        string replaced_by_hash
+        string user_agent
+        string ip_address
+        datetime last_used_at
+    }
+
+    LOGIN_ATTEMPTS {
+        int id PK
+        string username "indexed"
+        string ip_address
+        boolean success
+        string failure_reason
+        datetime created_at "indexed"
+    }
+
+    NOTIFICATIONS {
+        int id PK
+        string alert_ref "indexed"
+        int advisory_id FK "emergency_advisories.id, SET NULL"
+        string channel "EMAIL | SMS"
+        string recipient
+        string subject
+        text body
+        string status "QUEUED | SENT | FAILED | SUPPRESSED | RETRYING"
+        string provider
+        string provenance "SANDBOX | LIVE"
+        boolean live_send
+        string idempotency_key UK
+        int attempts
+        int max_attempts
+        text last_error
+        string external_id
+        json payload
+        string created_by
+        datetime sent_at
+        datetime created_at
+        datetime updated_at
+    }
+
+    NOTIFICATION_DELIVERIES {
+        int id PK
+        int notification_id FK "notifications.id, CASCADE"
+        int attempt
+        string status
+        string provider
+        text detail
+        datetime created_at
+    }
+
+    INGEST_RECEIPTS {
+        int id PK
+        int station_id FK "monitoring_stations.id, SET NULL"
+        string dedup_key UK "SHA-256 receipt"
+        string source "IMPORTED"
+        string source_detail
+        datetime recorded_at
+        boolean accepted
+        string rejection_reason
+        int reading_id
+        datetime created_at
+    }
+
+    DATA_SOURCE_RUNS {
+        int id PK
+        string source_id "indexed"
+        string status
+        string provenance
+        int records_created
+        int latency_ms
+        text detail
+        datetime started_at "indexed"
+        datetime finished_at
+    }
+
     MONITORING_STATIONS ||--o{ SENSOR_READINGS : "records"
     MONITORING_STATIONS |o--o{ RAINFALL_RECORDS : "records"
     MONITORING_STATIONS |o--o{ FLOOD_PREDICTIONS : "evaluated at"
+    MONITORING_STATIONS |o--o{ INGEST_RECEIPTS : "receipt"
     FLOOD_ZONES ||--o{ RESPONSE_UNITS : "assigned zone"
     FLOOD_ZONES ||--o{ INCIDENTS : "affects"
     FLOOD_ZONES ||--o{ EMERGENCY_ADVISORIES : "covers"
     FLOOD_ZONES ||--o{ CITIZEN_REPORTS : "located in"
+    USERS ||--o{ REFRESH_TOKENS : "owns sessions"
+    EMERGENCY_ADVISORIES |o--o{ NOTIFICATIONS : "dispatched as"
+    NOTIFICATIONS ||--o{ NOTIFICATION_DELIVERIES : "attempts"
 ```
 
 ## Relationship summary
@@ -236,8 +323,12 @@ erDiagram
 | `flood_zones` | `incidents` | `zone_id` | SET NULL |
 | `flood_zones` | `emergency_advisories` | `zone_id` | SET NULL |
 | `flood_zones` | `citizen_reports` | `zone_id` | SET NULL |
+| `users` | `refresh_tokens` | `user_id` | CASCADE |
+| `monitoring_stations` | `ingest_receipts` | `station_id` | SET NULL |
+| `emergency_advisories` | `notifications` | `advisory_id` | SET NULL |
+| `notifications` | `notification_deliveries` | `notification_id` | CASCADE |
 
-`users`, `shelters`, `evacuation_routes` and `simulation_runs` are independent tables. `shelters` and `routes` are map features, not zone children. `simulation_runs` stores scenario output and has no zone/station foreign key.
+`users`, `shelters`, `evacuation_routes`, `simulation_runs`, `login_attempts` and `data_source_runs` are otherwise independent tables. `shelters` and `routes` are map features, not zone children. `simulation_runs` stores scenario output and has no zone/station foreign key.
 
 ## Indexes and constraints
 
@@ -246,3 +337,4 @@ erDiagram
 - Status indexes: stations, zones, units, reports, predictions.
 - Check constraints include station coordinate ranges, non-negative water/rainfall values, soil moisture 0–100, zone/prediction scores 0–100, shelter capacity/occupancy, and allowed enum strings.
 - The optional PostGIS migration adds `geom` columns and GiST indexes for zones and routes when the extension exists.
+- Platform tables add unique `refresh_tokens.token_hash`, `notifications.idempotency_key` and `ingest_receipts.dedup_key`, plus indexes on token families, login attempts, notification status/time, source-run time and ingest station/time.

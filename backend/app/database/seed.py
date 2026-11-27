@@ -11,6 +11,7 @@ import math
 import random
 from datetime import datetime, timedelta, timezone
 
+from app.core.config import settings
 from app.core.security import hash_password
 from app.database.session import SessionLocal
 from app.models import (
@@ -337,9 +338,27 @@ def _line(start: tuple[float, float], end: tuple[float, float], bend: float = 0.
 
 def _seed_users(db) -> None:
     users = [
-        ("admin", "admin@floodsafe.demo", "System Administrator", "Admin@123", "ADMIN"),
-        ("responder", "responder@floodsafe.demo", "Demo Emergency Responder", "Responder@123", "RESPONDER"),
-        ("viewer", "viewer@floodsafe.demo", "Demo Public Viewer", "Viewer@123", "VIEWER"),
+        (
+            "admin",
+            "admin@floodsafe.demo",
+            "System Administrator",
+            settings.seed_admin_password,
+            "ADMIN",
+        ),
+        (
+            "responder",
+            "responder@floodsafe.demo",
+            "Demo Emergency Responder",
+            settings.seed_responder_password,
+            "RESPONDER",
+        ),
+        (
+            "viewer",
+            "viewer@floodsafe.demo",
+            "Demo Public Viewer",
+            settings.seed_viewer_password,
+            "VIEWER",
+        ),
     ]
     for username, email, full_name, password, role in users:
         if not db.query(User).filter(User.username == username).first():

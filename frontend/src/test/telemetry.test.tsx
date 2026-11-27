@@ -20,6 +20,10 @@ vi.mock('@/services/api', () => ({
     status = 0;
   },
   downloadReadingsCsv: vi.fn(),
+  setAuthLostHandler: vi.fn(),
+  clearSession: vi.fn(),
+  getRefreshToken: vi.fn(),
+  storeSession: vi.fn(),
 }));
 
 function station(id: number, code: string, name: string, status: Station['status']): Station {

@@ -34,6 +34,12 @@ TABLES = [
     "citizen_reports",
     "flood_predictions",
     "simulation_runs",
+    "refresh_tokens",
+    "login_attempts",
+    "notifications",
+    "notification_deliveries",
+    "ingest_receipts",
+    "data_source_runs",
 ]
 
 # (label, SQL returning a single count of rows that violate the expectation)
@@ -71,6 +77,20 @@ CHECKS = [
         "orphan_units_or_incidents",
         "SELECT COUNT(*) FROM response_units u LEFT JOIN flood_zones z ON z.id = u.assigned_zone_id "
         "WHERE u.assigned_zone_id IS NOT NULL AND z.id IS NULL",
+    ),
+    (
+        "notification_taxonomy_invalid",
+        "SELECT COUNT(*) FROM notifications WHERE channel NOT IN ('EMAIL','SMS') "
+        "OR status NOT IN ('QUEUED','SENT','FAILED','SUPPRESSED','RETRYING')",
+    ),
+    (
+        "notification_without_deliveries",
+        "SELECT COUNT(*) FROM notifications n LEFT JOIN notification_deliveries d "
+        "ON d.notification_id = n.id WHERE d.id IS NULL AND n.status <> 'QUEUED'",
+    ),
+    (
+        "refresh_token_expired_but_active",
+        "SELECT COUNT(*) FROM refresh_tokens WHERE revoked_at IS NULL AND expires_at < CURRENT_TIMESTAMP",
     ),
 ]
 
@@ -123,6 +143,23 @@ def main() -> int:
         return 1
 
     violations = {key: value for key, value in report["checks"].items() if isinstance(value, int) and value > 0}
+
+    try:
+        from app.database.session import SessionLocal
+        from app.services import ml_registry
+        from app.services.geo import detect_spatial_capability
+
+        with SessionLocal() as session:
+            report["spatial"] = detect_spatial_capability(session, use_cache=False).to_dict()
+        report["ml"] = {
+            key: value
+            for key, value in ml_registry.status().items()
+            if key in {"available", "selected_model", "dataset", "synthetic", "active_engine", "warning"}
+        }
+        report["notification_live_send"] = settings.notifications_live
+    except Exception as exc:  # pragma: no cover - diagnostics must never fail the report
+        report["capability_probe_error"] = f"{exc.__class__.__name__}: {exc}"
+
     if report["missing_tables"] or violations:
         report["status"] = "ATTENTION"
     report["violations"] = violations

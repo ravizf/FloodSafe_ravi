@@ -6,7 +6,7 @@ Interactive OpenAPI documentation: `http://localhost:8000/docs` and `http://loca
 The FastAPI routers live in `backend/app/api/` and are mounted by `backend/app/api/router.py`.
 All request and response bodies are JSON unless noted. Every endpoint below is implemented in this repository.
 
-> FloodSafe is an academic prototype. Telemetry is synthetic, predictions are `SCENARIO`, and no live weather, satellite or emergency-alert integration is configured.
+> FloodSafe is an academic prototype. Demonstration telemetry is synthetic; predictions are `SCENARIO` or `ML-INFERRED`; live weather and gauge adapters use keyless public providers; email and SMS delivery is sandboxed; no emergency-alert gateway is configured.
 
 ---
 
@@ -41,6 +41,7 @@ Response shape:
 ```json
 {
   "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+  "refresh_token": "3f2c...",
   "token_type": "bearer",
   "user": {
     "id": 1,
@@ -53,6 +54,9 @@ Response shape:
   }
 }
 ```
+
+Refresh tokens are single-use. `POST /auth/refresh` rotates the pair; replaying a consumed token
+revokes the whole token family and returns `401`.
 
 ### Log in with the Swagger form
 
@@ -75,10 +79,16 @@ Send `Authorization: Bearer <token>` on every protected request. Tokens expire a
 | Read dashboards, telemetry, zones, map, operations, advisories, reports | Yes | Yes | Yes | Yes |
 | Run prediction / simulation | No | Yes | Yes | Yes |
 | Read prediction / simulation history | No | Yes | Yes | Yes |
+| Select the optional ML engine | No | Yes | Yes | Yes |
+| Read ML status and model card | Yes | Yes | Yes | Yes |
 | Submit a citizen report | Yes | Yes | Yes | Yes |
 | Acknowledge an advisory | Yes | Yes | Yes | Yes |
 | Create / update stations, readings, shelters, units, routes, incidents | No | No | Yes | Yes |
-| Create advisories, review citizen reports, sync simulated data | No | No | Yes | Yes |
+| Create advisories, review citizen reports, sync adapters | No | No | Yes | Yes |
+| Sandbox notification dispatch / retry | No | No | Yes | Yes |
+| Read notification status and history | No | Yes | Yes | Yes |
+| IoT reading ingestion | No | No | Yes (JWT) | Yes (JWT) |
+| Read spatial capabilities and query zones | Yes | Yes | Yes | Yes |
 | Delete incidents | No | No | No | Yes |
 | Delete stations, zones, shelters, units, routes | No | No | No | Yes |
 | Create / update zones | No | No | Update only | Yes |
@@ -96,14 +106,17 @@ valid but the role is not allowed. `422 Unprocessable Entity` reports validation
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | GET | `/health` | Public | Service, database, dialect and PostGIS status |
-| GET | `/system/info` | Public | Version, engines, implemented/simulated/future lists |
+| GET | `/system/info` | Public | Version, engines, implemented/simulated/not-configured lists |
+| GET | `/system/status` | Public | Unified capability object for spatial, ML, live data, notifications and ingestion |
 
 ### Authentication
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| POST | `/auth/login` | Public | JSON login; returns JWT and profile |
+| POST | `/auth/login` | Public | JSON login; returns access and refresh tokens plus profile |
 | POST | `/auth/token` | Public | OAuth2 password-form login for Swagger |
+| POST | `/auth/refresh` | Public (refresh token) | Rotate a refresh token; reuse revokes the family |
+| POST | `/auth/logout` | Public (refresh token) | Revoke the presented refresh token |
 | GET | `/auth/me` | Any role | Current authenticated user |
 | GET | `/auth/users` | ADMIN | List users |
 | POST | `/auth/users` | ADMIN | Create a user |
@@ -147,6 +160,13 @@ valid but the role is not allowed. `422 Unprocessable Entity` reports validation
 |---|---|---|---|
 | GET | `/map/geojson` | Public | Combined GeoJSON `FeatureCollection` for zones, stations, shelters, units, routes and reports |
 | GET | `/map/layers` | Public | Layer names, counts and availability |
+| GET | `/map/spatial/capabilities` | Public | Active engine (`postgis` or `geojson`), geometry columns and index status |
+| GET | `/map/spatial/zones` | Public | Zones intersecting a bbox, radius or risk level |
+| GET | `/map/spatial/nearest` | Public | Nearest zones, stations and shelters to a point |
+| GET | `/map/spatial/zones/{zone_id}/features` | Public | Stations and shelters intersecting a zone |
+| GET | `/map/spatial/nearby-reports` | Public | Citizen reports within a radius |
+| GET | `/map/spatial/coverage` | Public | Per-zone station, shelter and report coverage |
+| POST | `/map/spatial/validate-geometry` | Public | Validate a GeoJSON geometry and report bounds |
 
 ### Emergency operations
 
@@ -182,14 +202,25 @@ viewers to match this backend policy.
 | POST | `/advisories` | ADMIN, RESPONDER | Create a bilingual CAP-inspired advisory |
 | POST | `/advisories/{advisory_id}/acknowledge` | Public or any role | Mark an advisory acknowledged |
 
+### Notifications (sandbox)
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| GET | `/notifications/status` | Any role | Provider mode, sandbox counters, retry policy and live-send flag |
+| GET | `/notifications` | Any role | Delivery history; `limit`, `offset`, `status_filter`, `channel` |
+| GET | `/notifications/{delivery_id}` | Any role | Delivery detail including attempts |
+| POST | `/notifications/advisories/{advisory_id}/dispatch` | ADMIN, RESPONDER | Queue sandbox email/SMS for an advisory |
+| POST | `/notifications/{delivery_id}/retry` | ADMIN, RESPONDER | Retry a failed sandbox delivery |
+
 ### Prediction and simulation
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | GET | `/predictions/features` | Public | The eight model inputs and active engine |
 | GET | `/predictions/methodology` | Public | Weights, thresholds, normalisation and limitations |
-| POST | `/predictions/run` | Any role | Run and store an explainable risk assessment |
+| POST | `/predictions/run?engine=baseline\|ml` | Any role | Run and store an explainable or optional ML assessment |
 | GET | `/predictions/history` | Any role | Stored predictions; `limit` (1-100) |
+| GET | `/ml/status` | Public | Model card, metrics, labels, provenance and artefact inventory |
 | POST | `/simulations/run` | Any role | Run and store a conceptual scenario |
 | GET | `/simulations/history` | Any role | Stored simulation runs; `limit` (1-100) |
 | GET | `/simulations/disclaimer` | Public | Scenario disclaimer and engine notes |
@@ -206,9 +237,21 @@ viewers to match this backend policy.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| GET | `/data-sources` | Public | Adapter registry and honest configuration status |
-| GET | `/data-management/stats` | Public | Table row counts, provenance breakdown and PostGIS status |
-| POST | `/data-sources/{source_id}/sync` | ADMIN, RESPONDER | Run an adapter; only `simulated-sensors` is configured |
+| GET | `/data-sources` | Public | Adapter registry, mode and configuration status |
+| GET | `/data-sources/health` | Public | Unified provider health, last-run audit and sensor freshness |
+| GET | `/data-management/stats` | Public | Table row counts, provenance breakdown and capability summary |
+| POST | `/data-sources/{source_id}/sync` | ADMIN, RESPONDER | Run a live adapter or the simulated generator; rejected for unconfigured stubs |
+| POST | `/data-sources/simulated-sensors/sync` | ADMIN, RESPONDER | Generate synthetic readings |
+
+### IoT ingestion
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| GET | `/ingest/status` | Public | Accepted auth modes, batch limits, age/skew policy and idempotency rule |
+| POST | `/ingest/readings` | Shared `X-Ingest-Key` or ADMIN/RESPONDER bearer | Validate and store a reading batch with SHA-256 receipts |
+
+Ingestion rejects future timestamps beyond the clock-skew allowance, readings older than the age
+limit, unknown stations and out-of-range values. Duplicate items are reported, never overwritten.
 
 ---
 
@@ -236,6 +279,65 @@ Invoke-RestMethod -Method Post `
 
 The response contains `risk_score`, `risk_category`, per-factor `factors`, `affected_zones`, `actions`,
 `engine`, `data_provenance: "SCENARIO"` and the stored `prediction_id`.
+
+### Run with the optional ML engine
+
+```powershell
+Invoke-RestMethod -Method Post `
+  -Uri 'http://localhost:8000/api/predictions/run?engine=ml' `
+  -Headers $headers -ContentType 'application/json' -Body $body
+```
+
+If an artefact is loaded, the response also contains `model` with `probabilities`, `dataset_provenance`,
+`dataset_name`, a `synthetic` flag and a warning. The deployed artefact is trained on observed NYC
+FloodNet detections with ERA5-Land weather features and a temporal holdout; its metrics are real but
+modest and are not a validated flood-forecast result. If no artefact exists, the API returns `409`
+rather than silently falling back.
+
+### Refresh the session
+
+```powershell
+$rotated = Invoke-RestMethod -Method Post `
+  -Uri http://localhost:8000/api/auth/refresh `
+  -ContentType 'application/json' `
+  -Body (@{ refresh_token = $login.refresh_token } | ConvertTo-Json)
+
+$headers = @{ Authorization = "Bearer $($rotated.access_token)" }
+```
+
+### Ingest an authenticated reading batch
+
+```powershell
+$batch = @{
+  readings = @(
+    @{
+      station_id = 1
+      recorded_at = (Get-Date).ToUniversalTime().ToString('o')
+      water_level_m = 3.85
+      discharge_m3s = 22.4
+      source = 'IMPORTED'
+      external_id = 'gateway-01-000123'
+    }
+  )
+} | ConvertTo-Json -Depth 5
+
+Invoke-RestMethod -Method Post `
+  -Uri http://localhost:8000/api/ingest/readings `
+  -Headers @{ 'X-Ingest-Key' = $env:INGEST_API_KEY } `
+  -ContentType 'application/json' -Body $batch
+```
+
+### Dispatch an advisory to the sandbox
+
+```powershell
+Invoke-RestMethod -Method Post `
+  -Uri http://localhost:8000/api/notifications/advisories/1/dispatch `
+  -Headers $headers -ContentType 'application/json' `
+  -Body (@{ channels = @('EMAIL'); recipients = @('duty.officer@example.org') } | ConvertTo-Json)
+```
+
+The delivery is recorded and the email is written to the local outbox. No SMTP server is contacted
+unless live sending is explicitly enabled and configured.
 
 ### Run a scenario simulation
 
@@ -351,8 +453,10 @@ Invoke-RestMethod -Method Post `
   -Headers $headers
 ```
 
-The generated rows carry `source: "SIMULATED"` and are labelled as synthetic. Calling a stub adapter
-such as `weather-service` returns `501 Not Implemented` with an explicit `NOT CONFIGURED` message.
+The generated rows carry `source: "SIMULATED"` and are labelled as synthetic. Unconfigured stubs such
+as the DEM or historical-flood adapters return `501 Not Implemented` with an explicit `NOT CONFIGURED`
+message. Live adapters record their outcome in the sync-run audit and can be inspected at
+`/data-sources/health`.
 
 ---
 
@@ -393,15 +497,20 @@ FastAPI returns `{"detail": "..."}` for handled errors and a structured validati
 | 401 | Missing, invalid or expired token |
 | 403 | Authenticated but role not permitted |
 | 404 | Record not found |
-| 409 | Duplicate username or email |
+| 409 | Duplicate username/email, or requested ML engine has no artefact |
 | 422 | Validation or cross-field rule failure |
 | 501 | Data-source adapter is not configured |
 
 ### Provenance fields
 
-- Telemetry and rainfall rows carry `source: "SIMULATED"` (or `MANUAL` / `IMPORTED` for entries you add).
-- Predictions and simulations carry `data_provenance: "SCENARIO"`.
+- Telemetry and rainfall rows carry `source: "SIMULATED"`, `"IMPORTED"` (authenticated ingestion) or
+  `"MANUAL"`.
+- Baseline predictions and simulations carry `data_provenance: "SCENARIO"`; ML predictions carry
+  `"ML-INFERRED"` plus the model name and probabilities.
 - Zones carry `data_source: "SIMULATED"`.
-- `/health`, `/system/info` and `/data-management/stats` report PostGIS availability and integration status honestly.
+- Notification deliveries record their provider mode and sandbox/live state; sync runs record their
+  outcome and latency.
+- `/health`, `/system/info`, `/system/status` and `/data-management/stats` report PostGIS, ML, live
+  provider and notification status honestly.
 
-No endpoint returns real weather, satellite, municipal GIS or emergency-broadcast data.
+No endpoint invents a live integration, and no endpoint sends an operational emergency alert.

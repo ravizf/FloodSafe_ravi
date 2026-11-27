@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
-import { ApiError, api } from '@/services/api';
+import { ApiError, api, clearSession, getRefreshToken, setAuthLostHandler, storeSession } from '@/services/api';
 import type { LoginResponse, User } from '@/types';
 
 interface AuthContextValue {
@@ -32,10 +32,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loginOpen, setLoginOpen] = useState(false);
 
   const logout = useCallback(() => {
-    localStorage.removeItem(TOKEN_KEY);
+    const refreshToken = getRefreshToken();
+    if (refreshToken) {
+      // Best-effort server-side revocation; local state is cleared regardless.
+      void api.post('/auth/logout', { refresh_token: refreshToken }).catch(() => undefined);
+    }
+    clearSession();
     localStorage.removeItem(USER_KEY);
     setToken(null);
     setUser(null);
+  }, []);
+
+  useEffect(() => {
+    setAuthLostHandler(() => {
+      setToken(null);
+      setUser(null);
+    });
+    return () => setAuthLostHandler(null);
   }, []);
 
   useEffect(() => {
@@ -53,7 +66,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = useCallback(async (username: string, password: string) => {
     const result = await api.post<LoginResponse>('/auth/login', { username, password });
-    localStorage.setItem(TOKEN_KEY, result.access_token);
+    storeSession(result.access_token, result.refresh_token);
     localStorage.setItem(USER_KEY, JSON.stringify(result.user));
     setToken(result.access_token);
     setUser(result.user);

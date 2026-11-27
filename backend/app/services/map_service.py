@@ -1,4 +1,3 @@
-from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.models import (
@@ -11,16 +10,14 @@ from app.models import (
     SensorReading,
     Shelter,
 )
+from app.services.geo import detect_spatial_capability
 from app.services.serializers import zone_feature
 
 
 def postgis_available(db: Session | None = None) -> bool:
-    if db is not None:
-        try:
-            return bool(db.execute(text("SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname='postgis')")).scalar())
-        except Exception:
-            return False
-    return False
+    if db is None:
+        return False
+    return detect_spatial_capability(db).storage_mode == "postgis"
 
 
 def map_feature_collection(db: Session) -> dict:
@@ -164,6 +161,7 @@ def map_feature_collection(db: Session) -> dict:
 
 
 def layer_counts(db: Session) -> dict:
+    capability = detect_spatial_capability(db)
     return {
         "flood_zones": db.query(FloodZone).count(),
         "monitoring_stations": db.query(MonitoringStation).count(),
@@ -172,5 +170,6 @@ def layer_counts(db: Session) -> dict:
         "evacuation_routes": db.query(EvacuationRoute).count(),
         "blocked_routes": db.query(EvacuationRoute).filter(EvacuationRoute.status == "BLOCKED").count(),
         "verified_citizen_reports": db.query(CitizenReport).filter(CitizenReport.status == "VERIFIED").count(),
-        "postgis": False,
+        "postgis": capability.storage_mode == "postgis",
+        "spatial_storage_mode": capability.storage_mode,
     }
