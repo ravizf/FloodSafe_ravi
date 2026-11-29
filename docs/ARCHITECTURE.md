@@ -186,3 +186,32 @@ See [API.md](API.md) for the endpoint reference.
 - Database: PostgreSQL on `localhost:5433` (PostGIS cluster) or `localhost:5432` (original service)
 - Freshness is computed from the newest sensor reading; use `python -m app.database.refresh` to update demonstration timestamps.
 - No external credentials or live feeds are configured.
+
+## 7. FloodSafe 2.0 Phase 1 — Express gateway
+
+The 2.0 service is additive and lives in `server/`. It does not replace the
+FastAPI API or the React frontend.
+
+```text
+React SPA (unchanged)
+  |-- /api/* ------> FastAPI (unchanged) -> PostgreSQL
+  +-- /api/v2/* ---> Express 2.0 gateway -> MongoDB
+```
+
+Phase 1 provides:
+
+- Express 5 + TypeScript application factory (`server/src/app.ts`)
+- Process entry point and graceful shutdown (`server/src/server.ts`)
+- Zod environment validation (`server/src/config/env.ts`)
+- Mongoose connection and status (`server/src/config/database.ts`)
+- Liveness, health and readiness endpoints (`server/src/routes/health.routes.ts`)
+- System capability report (`server/src/routes/system.routes.ts`)
+- Request IDs, structured logging, CORS, Helmet, compression, rate limiting and
+  consistent error envelopes (`server/src/middleware/`)
+- Vitest + Supertest tests, including a real in-memory MongoDB connection
+
+Phase 1 does **not** implement authentication, RBAC, domain CRUD, Socket.IO,
+EventEmitter, Gemini, the legacy proxy or frontend integration. The
+`/api/v2/system/info` response reports those capabilities as `false`.
+
+See `docs/FLOODSAFE_2.0_PHASE_0_1.md` and `docs/ADR/` for the decisions.

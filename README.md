@@ -76,6 +76,13 @@ report submission and advisory acknowledgement; all other writes require a role.
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | End-to-end pipeline, component architecture, authentication sequence, implementation status |
 | [docs/ER_DIAGRAM.md](docs/ER_DIAGRAM.md) | Complete Mermaid ER diagram, relationships, indexes and constraints |
 | [docs/API.md](docs/API.md) | Every endpoint, role matrix, request examples, error format and demo login instructions |
+| [docs/SETUP.md](docs/SETUP.md) | Full local setup for the legacy stack and the Phase 1 Express service |
+| [docs/TESTING.md](docs/TESTING.md) | Test matrix, commands and expected results |
+| [docs/SECURITY.md](docs/SECURITY.md) | Implemented controls, threat model and Phase 2 security plan |
+| [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | Existing Render preparation and planned 2.0 topology |
+| [docs/CAPSTONE_SYLLABUS_MAPPING.md](docs/CAPSTONE_SYLLABUS_MAPPING.md) | Syllabus concept-to-code mapping |
+| [docs/FLOODSAFE_2.0_PHASE_0_1.md](docs/FLOODSAFE_2.0_PHASE_0_1.md) | Phase 0/1 decisions, architecture, verification and known issues |
+| [docs/ADR/](docs/ADR/) | Architecture decision records for coexistence, auth authority and data ownership |
 
 Interactive API documentation is also served by the running backend at
 <http://localhost:8000/docs> and <http://localhost:8000/redoc>.
@@ -92,11 +99,25 @@ bcrypt, psycopg2, pandas / NumPy / Scikit-learn (ML pipeline only).
 
 **Database:** PostgreSQL 16. GeoJSON is stored in portable JSON columns; optional PostGIS
 (`geometry(MultiPolygon, 4326)`, `geometry(LineString, 4326)` and GiST indexes) is enabled only when
-the extension is available. This machine does not have PostGIS, so the fallback is active.
+the extension is available. A portable PostGIS cluster is prepared for local use; Windows Smart App
+Control can block the unsigned `postgis-3.dll`, in which case the API reports `geojson-fallback` and
+the portable spatial path remains active.
 
 **Platform integrations (all keyless or sandbox-first):** Open-Meteo, NASA POWER, NASA GIBS metadata
 and USGS NWIS adapters; authenticated IoT ingestion; local `.eml` email outbox and mock SMS sink;
 in-process rate limiting, refresh-token rotation and account lockout.
+
+### FloodSafe 2.0 (Phase 1)
+
+The additive 2.0 service lives in [`server/`](server/README.md). Phase 1 is the Node.js + Express +
+TypeScript foundation: MVC structure, Zod-validated environment configuration, MongoDB/Mongoose
+connection, liveness/health/readiness endpoints, consistent error handling, structured logging and
+tests. It runs on port `4000` under `/api/v2`.
+
+Phase 1 deliberately does **not** implement authentication, RBAC, domain CRUD, Socket.IO,
+EventEmitter, Gemini, the legacy proxy or frontend integration. `GET /api/v2/system/info` reports
+those capabilities as `false`. See
+[docs/FLOODSAFE_2.0_PHASE_0_1.md](docs/FLOODSAFE_2.0_PHASE_0_1.md).
 
 ---
 
@@ -119,7 +140,7 @@ floodsafe3/
 |   |   +-- main.py         # FastAPI application factory
 |   +-- migrations/         # Alembic revisions (initial schema, optional PostGIS, integrity, platform)
 |   +-- ml/                 # training pipeline, dataset generator, model card, local artefacts
-|   +-- tests/              # 34 pytest tests
+|   +-- tests/              # 35 pytest tests
 |   +-- var/                # generated sandbox outbox / logs (git-ignored)
 |   +-- alembic.ini
 |   +-- Dockerfile
@@ -128,6 +149,19 @@ floodsafe3/
 |   +-- API.md
 |   +-- ARCHITECTURE.md
 |   +-- ER_DIAGRAM.md
+|   +-- SETUP.md
+|   +-- TESTING.md
+|   +-- SECURITY.md
+|   +-- DEPLOYMENT.md
+|   +-- CAPSTONE_SYLLABUS_MAPPING.md
+|   +-- FLOODSAFE_2.0_PHASE_0_1.md
+|   +-- ADR/
++-- server/
+|   +-- src/                # Express app, config, controllers, routes, middleware
+|   +-- tests/              # Vitest + Supertest Phase 1 tests
+|   +-- .env.example
+|   +-- package.json
+|   +-- README.md
 +-- frontend/
 |   +-- src/
 |   |   +-- components/     # layout, shared UI system, login modal
@@ -277,7 +311,7 @@ cd C:\me\code\floodsafe3\backend
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-**Result:** `34 passed`. The API tests use an in-memory SQLite database and do not modify the
+**Result:** `35 passed`. The API tests use an in-memory SQLite database and do not modify the
 PostgreSQL demonstration database. On a memory-constrained machine, set
 `OPENBLAS_NUM_THREADS=1` and `OMP_NUM_THREADS=1` before running pytest to keep the numeric libraries
 within the available RAM.
@@ -801,23 +835,23 @@ unless `NOTIFICATION_LIVE_SEND=true` and SMTP settings are complete.
 
 ## 15. Publishing to GitHub
 
-The base project is already committed as `84ab9bd` on `origin/main`. The platform-extension work
-described in this README is **intentionally left uncommitted** in the working tree so it can be
-reviewed before publication. Inspect and commit it separately:
+The FloodSafe 1.x work is committed and pushed at `6509030` on `origin/main`. The FloodSafe 2.0
+Phase 1 work is developed on the `feature/floodsafe-2.0` branch and is intentionally reviewed before
+merging:
 
 ```powershell
 cd C:\me\code\floodsafe3
 
 git status
-git diff --stat
+git diff --stat main...feature/floodsafe-2.0
 git add <reviewed files>
-git commit -m "Add live providers, ML registry, IoT ingestion and notification sandbox"
-git push origin main
+git commit -m "feat(server): add FloodSafe 2.0 Express foundation"
+git push origin feature/floodsafe-2.0
 ```
 
-Before pushing, confirm that `backend/.env`, `frontend/.env`, `node_modules`, `.venv`, `dist` and
-local databases are not staged. The tracked templates are `.env.example` and
-`frontend/.env.example` only.
+Before pushing, confirm that `backend/.env`, `frontend/.env`, `server/.env`, `node_modules`, `.venv`,
+`dist` and local databases are not staged. The tracked templates are `.env.example`,
+`frontend/.env.example` and `server/.env.example` only.
 
 ---
 

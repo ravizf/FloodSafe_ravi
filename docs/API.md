@@ -514,3 +514,41 @@ FastAPI returns `{"detail": "..."}` for handled errors and a structured validati
   provider and notification status honestly.
 
 No endpoint invents a live integration, and no endpoint sends an operational emergency alert.
+
+---
+
+## 5. FloodSafe 2.0 Phase 1 — Express API gateway
+
+The Phase 1 service is separate from the legacy API and listens on port `4000`
+under `/api/v2`.
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/` | Service description and links |
+| `GET` | `/api/v2/health` | API and MongoDB summary; `200` with `degraded` if MongoDB is down |
+| `GET` | `/api/v2/health/live` | Liveness; always `200` while the process is alive |
+| `GET` | `/api/v2/health/ready` | Readiness; `200` when MongoDB is up, `503` otherwise |
+| `GET` | `/api/v2/system/info` | Phase and capability report |
+
+### Error envelope
+
+```json
+{
+  "error": {
+    "code": "NOT_FOUND",
+    "message": "Route not found: GET /api/v2/missing",
+    "requestId": "4d3f...",
+    "details": {}
+  }
+}
+```
+
+`details` appears only when structured context exists. Unknown errors never
+expose stack traces or database messages.
+
+### Scope
+
+Phase 1 does not implement authentication, RBAC, domain CRUD, Socket.IO,
+EventEmitter, Gemini or the legacy proxy. The legacy `/api` endpoints above
+remain served by FastAPI until the Phase 6 cutover. See
+`docs/FLOODSAFE_2.0_PHASE_0_1.md`.

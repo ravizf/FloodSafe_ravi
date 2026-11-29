@@ -338,3 +338,62 @@ erDiagram
 - Check constraints include station coordinate ranges, non-negative water/rainfall values, soil moisture 0–100, zone/prediction scores 0–100, shelter capacity/occupancy, and allowed enum strings.
 - The optional PostGIS migration adds `geom` columns and GiST indexes for zones and routes when the extension exists.
 - Platform tables add unique `refresh_tokens.token_hash`, `notifications.idempotency_key` and `ingest_receipts.dedup_key`, plus indexes on token families, login attempts, notification status/time, source-run time and ingest station/time.
+
+---
+
+## FloodSafe 2.0 MongoDB collections (planned, Phase 3)
+
+Phase 1 creates **no** Mongoose models. The following collections are the
+approved 2.0 data model. Ownership is recorded in
+`docs/ADR/0003-data-ownership.md`; PostgreSQL remains the system of record for
+stations, readings, zones, predictions, simulations, shelters, response units,
+routes, legacy incidents, advisories and citizen reports.
+
+```mermaid
+erDiagram
+    USERS ||--o{ REFRESH_TOKENS : "rotates"
+    USERS ||--o{ AUDIT_LOGS : "acts"
+    USERS ||--o{ NOTIFICATIONS : "receives"
+    USERS ||--o{ AI_CONVERSATIONS : "starts"
+    USERS ||--o{ FLOOD_ALERTS : "creates"
+    FLOOD_ALERTS ||--o{ EMERGENCY_INCIDENTS : "escalates to"
+    EMERGENCY_INCIDENTS ||--o{ RESPONSE_TEAMS : "assigns"
+    EMERGENCY_INCIDENTS ||--o{ NOTIFICATIONS : "triggers"
+    FLOOD_ALERTS ||--o{ AI_CONVERSATIONS : "drafts"
+```
+
+| Collection | Purpose | Key fields |
+|---|---|---|
+| `users` | 2.0 identity | `email` (unique), `passwordHash`, `appRole`, `legacyUserId`, `isActive` |
+| `refreshTokens` | rotating refresh families | `tokenHash` (unique), `familyId`, `userId`, `expiresAt`, `revokedAt`, `replacedBy` |
+| `floodAlerts` | 2.0 alert lifecycle | `alertCode` (unique), `severity`, `status`, `zoneCode`, `legacyAdvisoryId`, `createdBy` |
+| `emergencyIncidents` | 2.0 command record | `incidentCode` (unique), `alertId`, `legacyIncidentId`, `status`, `commander`, `timeline` |
+| `responseTeams` | 2.0 team assignment | `teamCode` (unique), `responseUnitCode`, `incidentId`, `status`, `members`, `location` |
+| `notifications` | realtime delivery record | `recipientId`, `channel`, `incidentId`, `status`, `readAt`, `deliveredAt` |
+| `auditLogs` | append-only operational audit | `actorId`, `action`, `resourceType`, `resourceId`, `requestId`, `ip`, `createdAt` |
+| `aiConversations` | AI traceability | `userId`, `alertId`, `provider`, `prompt`, `response`, `approvalStatus`, `approvedBy` |
+
+### Cross-store references
+
+- `users.legacyUserId` → PostgreSQL `users.id` (compatibility mirror only).
+- `floodAlerts.legacyAdvisoryId` → PostgreSQL `emergency_advisories.id`.
+- `emergencyIncidents.legacyIncidentId` → PostgreSQL `incidents.id`.
+- `responseTeams.responseUnitCode` → PostgreSQL `response_units.unit_code`.
+- `floodAlerts.zoneCode` → PostgreSQL `flood_zones.code`.
+
+No field is written by both stores. Values are stored as stable identifiers, not
+embedded copies of mutable legacy rows.
+
+### Planned indexes
+
+- `users.email` unique; `users.legacyUserId` sparse unique.
+- `refreshTokens.tokenHash` unique; `refreshTokens.familyId`, `refreshTokens.userId`.
+- `floodAlerts.alertCode` unique; `floodAlerts.status + severity + createdAt`.
+- `emergencyIncidents.incidentCode` unique; `emergencyIncidents.status + createdAt`.
+- `responseTeams.teamCode` unique; `responseTeams.incidentId`.
+- `notifications.recipientId + createdAt`; `notifications.status`.
+- `auditLogs.actorId + createdAt`; `auditLogs.resourceType + resourceId`.
+- `aiConversations.userId + createdAt`; `aiConversations.approvalStatus`.
+
+These indexes are defined in Phase 3 together with the Mongoose schemas and
+their validation tests.
