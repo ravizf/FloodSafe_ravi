@@ -1,4 +1,6 @@
 const BASE_URL = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, '') ?? '/api';
+const EXPRESS_BASE_URL = (import.meta.env.VITE_EXPRESS_API_BASE_URL as string | undefined)?.replace(/\/$/, '') || `${BASE_URL}/v2`;
+const V2_BASE_URL = EXPRESS_BASE_URL;
 
 export class ApiError extends Error {
   status: number;
@@ -30,6 +32,8 @@ function formatDetail(detail: unknown): string {
       .join('; ');
   }
   if (detail && typeof detail === 'object' && 'detail' in detail) return formatDetail((detail as { detail: unknown }).detail);
+  if (detail && typeof detail === 'object' && 'error' in detail) return formatDetail((detail as { error: unknown }).error);
+  if (detail && typeof detail === 'object' && 'message' in detail) return String((detail as { message: unknown }).message);
   return 'Request failed';
 }
 
@@ -47,8 +51,8 @@ const STATUS_MESSAGES: Record<number, string> = {
 };
 
 const TOKEN_KEY = 'floodsafe_token';
-const REFRESH_KEY = 'floodsafe_refresh_token';
-const AUTH_PATHS = ['/auth/login', '/auth/token', '/auth/refresh', '/auth/logout'];
+const LEGACY_REFRESH_KEY = 'floodsafe_refresh_token';
+const AUTH_PATHS = ['/auth/login', '/auth/register', '/auth/token', '/auth/refresh', '/auth/logout'];
 
 let refreshInFlight: Promise<boolean> | null = null;
 let authLostHandler: (() => void) | null = null;
@@ -57,18 +61,23 @@ export function getToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
 }
 
-export function getRefreshToken(): string | null {
-  return localStorage.getItem(REFRESH_KEY);
+export function getCsrfToken(): string | null {
+  if (typeof document === 'undefined') return null;
+  const entry = document.cookie.split(';').map((part) => part.trim()).find((part) => part.startsWith('fs_csrf='));
+  if (!entry) return null;
+  try { return decodeURIComponent(entry.slice('fs_csrf='.length)); } catch { return entry.slice('fs_csrf='.length); }
 }
 
-export function storeSession(accessToken: string, refreshToken?: string | null): void {
+export function storeSession(accessToken: string, _refreshToken?: string | null): void {
   localStorage.setItem(TOKEN_KEY, accessToken);
-  if (refreshToken) localStorage.setItem(REFRESH_KEY, refreshToken);
+  // Remove refresh tokens written by the older FastAPI client; Express keeps
+  // its rotating refresh token in an httpOnly cookie.
+  localStorage.removeItem(LEGACY_REFRESH_KEY);
 }
 
 export function clearSession(): void {
   localStorage.removeItem(TOKEN_KEY);
-  localStorage.removeItem(REFRESH_KEY);
+  localStorage.removeItem(LEGACY_REFRESH_KEY);
 }
 
 /** Called once when a refresh attempt fails, so the UI can clear the user. */
@@ -81,60 +90,91 @@ function notifyAuthLost(): void {
 }
 
 /**
- * Rotate the refresh token exactly once across concurrent 401 responses.
- * Resolves true when a new access token was stored.
+ * Rotate the refresh token exactly once, coordinating across tabs.
+ *
+ * Refresh tokens are single-use and reuse revokes the whole family. Two tabs
+ * refreshing at the same time with the same httpOnly cookie would therefore
+ * sign the user out. The Web Locks API serialises rotation across tabs; after
+ * acquiring the lock, a tab first checks whether another tab already stored a
+ * new access token, in which case it reuses that session instead of rotating
+ * again. Browsers without Web Locks fall back to same-tab single-flight.
  */
 async function refreshSession(): Promise<boolean> {
-  const refreshToken = getRefreshToken();
-  if (!refreshToken) return false;
   if (refreshInFlight) return refreshInFlight;
 
   refreshInFlight = (async () => {
-    try {
-      const response = await fetch(`${BASE_URL}/auth/refresh`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refresh_token: refreshToken }),
-      });
-      if (!response.ok) {
-        clearSession();
-        notifyAuthLost();
+    const observedToken = getToken();
+
+    const rotate = async (): Promise<boolean> => {
+      // Another tab may have completed a rotation while this one waited.
+      const currentToken = getToken();
+      if (currentToken && currentToken !== observedToken) return true;
+
+      try {
+        const csrfToken = getCsrfToken();
+        const response = await fetch(`${V2_BASE_URL}/auth/refresh`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...(csrfToken ? { 'X-CSRF-Token': csrfToken } : {}) },
+          credentials: 'include',
+        });
+        if (!response.ok) {
+          clearSession();
+          notifyAuthLost();
+          return false;
+        }
+        const payload = (await response.json()) as { accessToken?: string };
+        if (!payload.accessToken) {
+          clearSession();
+          notifyAuthLost();
+          return false;
+        }
+        storeSession(payload.accessToken);
+        return true;
+      } catch {
+        // Network failure is not proof that the refresh token is invalid.
         return false;
       }
-      const payload = (await response.json()) as { access_token?: string; refresh_token?: string | null };
-      if (!payload.access_token) {
-        clearSession();
-        notifyAuthLost();
-        return false;
-      }
-      storeSession(payload.access_token, payload.refresh_token);
-      return true;
-    } catch {
-      // Network failure is not proof that the refresh token is invalid.
-      return false;
-    } finally {
-      refreshInFlight = null;
+    };
+
+    const lockManager =
+      typeof navigator === 'undefined'
+        ? undefined
+        : (navigator as Navigator & {
+            locks?: { request<T>(name: string, callback: () => Promise<T>): Promise<T> };
+          }).locks;
+
+    if (lockManager) {
+      return lockManager.request('floodsafe-token-refresh', rotate);
     }
-  })();
+    return rotate();
+  })().finally(() => {
+    refreshInFlight = null;
+  });
 
   return refreshInFlight;
 }
 
 export async function request<T>(path: string, options: RequestInit = {}, allowRefresh = true): Promise<T> {
+  return requestFrom<T>(BASE_URL, path, options, allowRefresh, false);
+}
+
+async function requestFrom<T>(baseUrl: string, path: string, options: RequestInit, allowRefresh: boolean, useCookies: boolean): Promise<T> {
   const headers = new Headers(options.headers);
   if (!(options.body instanceof FormData)) {
     headers.set('Content-Type', 'application/json');
   }
   const token = getToken();
   if (token) headers.set('Authorization', `Bearer ${token}`);
+  const csrfToken = useCookies && !['GET', 'HEAD', 'OPTIONS'].includes((options.method ?? 'GET').toUpperCase()) ? getCsrfToken() : null;
+  if (csrfToken) headers.set('X-CSRF-Token', csrfToken);
 
   let response: Response;
   try {
-    response = await fetch(`${BASE_URL}${path}`, { ...options, headers });
+    response = await fetch(`${baseUrl}${path}`, { ...options, headers, ...(useCookies ? { credentials: 'include' as const } : {}) });
   } catch {
     throw new ApiError(
       0,
-      `Cannot reach the FloodSafe API at ${BASE_URL}. Confirm the backend is running on port 8000 and that CORS allows this origin.`,
+      `Cannot reach the FloodSafe API at ${baseUrl}. Confirm the backend is running and that CORS allows this origin.`,
     );
   }
 
@@ -144,7 +184,7 @@ export async function request<T>(path: string, options: RequestInit = {}, allowR
       if (!(options.body instanceof FormData)) retryHeaders.set('Content-Type', 'application/json');
       const freshToken = getToken();
       if (freshToken) retryHeaders.set('Authorization', `Bearer ${freshToken}`);
-      return request<T>(path, { ...options, headers: retryHeaders }, false);
+      return requestFrom<T>(baseUrl, path, { ...options, headers: retryHeaders }, false, useCookies);
     }
   }
 
@@ -165,6 +205,10 @@ export async function request<T>(path: string, options: RequestInit = {}, allowR
   return payload as T;
 }
 
+export async function requestV2<T>(path: string, options: RequestInit = {}, allowRefresh = true): Promise<T> {
+  return requestFrom<T>(V2_BASE_URL, path, options, allowRefresh, true);
+}
+
 export const api = {
   get: <T>(path: string) => request<T>(path),
   post: <T>(path: string, body?: unknown) =>
@@ -172,6 +216,12 @@ export const api = {
   put: <T>(path: string, body: unknown) => request<T>(path, { method: 'PUT', body: JSON.stringify(body) }),
   patch: <T>(path: string, body: unknown) => request<T>(path, { method: 'PATCH', body: JSON.stringify(body) }),
   delete: <T>(path: string) => request<T>(path, { method: 'DELETE' }),
+};
+
+export const apiV2 = {
+  get: <T>(path: string) => requestV2<T>(path),
+  post: <T>(path: string, body?: unknown) => requestV2<T>(path, { method: 'POST', body: body === undefined ? undefined : JSON.stringify(body) }),
+  patch: <T>(path: string, body: unknown) => requestV2<T>(path, { method: 'PATCH', body: JSON.stringify(body) }),
 };
 
 export function apiBaseUrl(): string {

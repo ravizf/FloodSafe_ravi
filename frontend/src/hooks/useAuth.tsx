@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
-import { ApiError, api, clearSession, getRefreshToken, setAuthLostHandler, storeSession } from '@/services/api';
-import type { LoginResponse, User } from '@/types';
+import { ApiError, apiV2, clearSession, setAuthLostHandler, storeSession } from '@/services/api';
+import type { AuthSessionResponse, ExpressUser, User } from '@/types';
 
 interface AuthContextValue {
   user: User | null;
@@ -9,7 +9,8 @@ interface AuthContextValue {
   loginOpen: boolean;
   openLogin: () => void;
   closeLogin: () => void;
-  login: (username: string, password: string) => Promise<void>;
+  login: (email: string, password: string) => Promise<void>;
+  register: (name: string, email: string, password: string) => Promise<void>;
   logout: () => void;
   hasRole: (...roles: User['role'][]) => boolean;
 }
@@ -18,6 +19,21 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 const TOKEN_KEY = 'floodsafe_token';
 const USER_KEY = 'floodsafe_user';
+
+function frontendUser(user: ExpressUser): User {
+  const legacyRole: User['role'] = user.role === 'ADMINISTRATOR' ? 'ADMIN'
+    : user.role === 'EMERGENCY_AUTHORITY' ? 'RESPONDER' : 'VIEWER';
+  return {
+    id: user.id,
+    username: user.email,
+    email: user.email,
+    full_name: user.name,
+    role: legacyRole,
+    appRole: user.role,
+    is_active: user.status === 'ACTIVE',
+    created_at: user.createdAt ?? '',
+  };
+}
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [token, setToken] = useState<string | null>(() => localStorage.getItem(TOKEN_KEY));
@@ -32,11 +48,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loginOpen, setLoginOpen] = useState(false);
 
   const logout = useCallback(() => {
-    const refreshToken = getRefreshToken();
-    if (refreshToken) {
-      // Best-effort server-side revocation; local state is cleared regardless.
-      void api.post('/auth/logout', { refresh_token: refreshToken }).catch(() => undefined);
-    }
+    // Best-effort cookie-backed server revocation; local state is cleared regardless.
+    void apiV2.post('/auth/logout').catch(() => undefined);
     clearSession();
     localStorage.removeItem(USER_KEY);
     setToken(null);
@@ -45,33 +58,71 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     setAuthLostHandler(() => {
+      localStorage.removeItem(USER_KEY);
       setToken(null);
       setUser(null);
     });
     return () => setAuthLostHandler(null);
   }, []);
 
+  // Keep tabs in sync: a logout or refresh in one tab updates the others
+  // instead of leaving a stale identity on screen.
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== TOKEN_KEY && event.key !== USER_KEY) return;
+
+      if (!localStorage.getItem(TOKEN_KEY)) {
+        setToken(null);
+        setUser(null);
+        return;
+      }
+
+      setToken(localStorage.getItem(TOKEN_KEY));
+      const rawUser = localStorage.getItem(USER_KEY);
+      if (!rawUser) return;
+      try {
+        setUser(JSON.parse(rawUser) as User);
+      } catch {
+        // Ignore a malformed value; the next /auth/me response repairs it.
+      }
+    };
+
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
+
   useEffect(() => {
     if (!token) return;
-    api
-      .get<User>('/auth/me')
+    apiV2
+      .get<{ user: ExpressUser }>('/auth/me')
       .then((fresh) => {
-        setUser(fresh);
-        localStorage.setItem(USER_KEY, JSON.stringify(fresh));
+        const mapped = frontendUser(fresh.user);
+        setUser(mapped);
+        localStorage.setItem(USER_KEY, JSON.stringify(mapped));
       })
       .catch((err) => {
         if (err instanceof ApiError && err.status === 401) logout();
       });
   }, [token, logout]);
 
-  const login = useCallback(async (username: string, password: string) => {
-    const result = await api.post<LoginResponse>('/auth/login', { username, password });
-    storeSession(result.access_token, result.refresh_token);
-    localStorage.setItem(USER_KEY, JSON.stringify(result.user));
-    setToken(result.access_token);
-    setUser(result.user);
+  const acceptSession = useCallback((result: AuthSessionResponse) => {
+    const mapped = frontendUser(result.user);
+    storeSession(result.accessToken);
+    localStorage.setItem(USER_KEY, JSON.stringify(mapped));
+    setToken(result.accessToken);
+    setUser(mapped);
     setLoginOpen(false);
   }, []);
+
+  const login = useCallback(async (email: string, password: string) => {
+    const result = await apiV2.post<AuthSessionResponse>('/auth/login', { email, password });
+    acceptSession(result);
+  }, [acceptSession]);
+
+  const register = useCallback(async (name: string, email: string, password: string) => {
+    const result = await apiV2.post<AuthSessionResponse>('/auth/register', { name, email, password });
+    acceptSession(result);
+  }, [acceptSession]);
 
   const hasRole = useCallback(
     (...roles: User['role'][]) => Boolean(user && roles.includes(user.role)),
@@ -86,10 +137,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       openLogin: () => setLoginOpen(true),
       closeLogin: () => setLoginOpen(false),
       login,
+      register,
       logout,
       hasRole,
     }),
-    [user, token, loginOpen, login, logout, hasRole],
+    [user, token, loginOpen, login, register, logout, hasRole],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

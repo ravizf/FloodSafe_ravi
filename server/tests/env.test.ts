@@ -1,3 +1,5 @@
+import { generateKeyPairSync } from 'node:crypto';
+
 import { describe, expect, it } from 'vitest';
 
 import { loadEnv } from '../src/config/env';
@@ -6,6 +8,8 @@ const base = {
   NODE_ENV: 'test',
   MONGODB_URI: 'mongodb://127.0.0.1:27017/floodsafe_v2_test',
   CORS_ORIGINS: 'http://localhost:5173',
+  JWT_ACCESS_SECRET: 'test-access-secret-0123456789abcdef0123456789abcdef',
+  FASTAPI_INTROSPECTION_PUBLIC_KEY: process.env.FASTAPI_INTROSPECTION_PUBLIC_KEY,
 };
 
 describe('environment configuration', () => {
@@ -19,6 +23,10 @@ describe('environment configuration', () => {
     expect(env.TRUST_PROXY).toBe(false);
     expect(env.RATE_LIMIT_ENABLED).toBe(true);
     expect(env.RATE_LIMIT_MAX).toBe(300);
+    expect(env.ACCESS_TOKEN_TTL_MINUTES).toBe(15);
+    expect(env.REFRESH_TOKEN_TTL_DAYS).toBe(7);
+    expect(env.COOKIE_SECURE).toBe(false);
+    expect(env.COOKIE_SAME_SITE).toBe('strict');
   });
 
   it('parses explicit boolean and numeric settings', () => {
@@ -77,6 +85,53 @@ describe('environment configuration', () => {
     ]);
   });
 
+  it('requires a valid FastAPI service public key in production', () => {
+    expect(() => loadEnv({
+      ...base,
+      NODE_ENV: 'production',
+      CORS_ORIGINS: 'https://floodsafe.example.com',
+      BCRYPT_ROUNDS: '12',
+      FASTAPI_INTROSPECTION_PUBLIC_KEY: '',
+    })).toThrow(/FASTAPI_INTROSPECTION_PUBLIC_KEY/);
+  });
+
+  it('accepts a production key ring and rejects malformed or weak entries', () => {
+    const strong = generateKeyPairSync('rsa', { modulusLength: 2048 })
+      .publicKey.export({ type: 'spki', format: 'pem' })
+      .toString();
+    const weak = generateKeyPairSync('rsa', { modulusLength: 1024 })
+      .publicKey.export({ type: 'spki', format: 'pem' })
+      .toString();
+
+    const env = loadEnv({
+      ...base,
+      NODE_ENV: 'production',
+      CORS_ORIGINS: 'https://floodsafe.example.com',
+      BCRYPT_ROUNDS: '12',
+      FASTAPI_INTROSPECTION_PUBLIC_KEY: '',
+      FASTAPI_INTROSPECTION_PUBLIC_KEYS: JSON.stringify({ 'key-2026-01': strong }),
+    });
+    expect(env.FASTAPI_INTROSPECTION_PUBLIC_KEYS).toHaveProperty('key-2026-01');
+
+    expect(() =>
+      loadEnv({ ...base, FASTAPI_INTROSPECTION_PUBLIC_KEYS: '{not-json' }),
+    ).toThrow(/JSON object/);
+
+    expect(() =>
+      loadEnv({
+        ...base,
+        FASTAPI_INTROSPECTION_PUBLIC_KEYS: JSON.stringify({ 'bad key!': strong }),
+      }),
+    ).toThrow(/invalid key id/);
+
+    expect(() =>
+      loadEnv({
+        ...base,
+        FASTAPI_INTROSPECTION_PUBLIC_KEYS: JSON.stringify({ 'weak-key': weak }),
+      }),
+    ).toThrow(/at least 2048 bits/);
+  });
+
   it('normalises trailing slashes on CORS origins', () => {
     const env = loadEnv({
       ...base,
@@ -102,5 +157,60 @@ describe('environment configuration', () => {
         TRUST_PROXY: 'yes',
       }),
     ).toThrow(/TRUST_PROXY/);
+  });
+
+  it('rejects a short JWT signing secret', () => {
+    expect(() =>
+      loadEnv({
+        ...base,
+        JWT_ACCESS_SECRET: 'too-short',
+      }),
+    ).toThrow(/JWT_ACCESS_SECRET/);
+  });
+
+  it('rejects a placeholder JWT signing secret', () => {
+    expect(() =>
+      loadEnv({
+        ...base,
+        JWT_ACCESS_SECRET: 'change-me-please-0123456789abcdef0123456789',
+      }),
+    ).toThrow(/placeholder/);
+  });
+
+  it('enables secure cookies automatically in production', () => {
+    const env = loadEnv({
+      ...base,
+      NODE_ENV: 'production',
+      CORS_ORIGINS: 'https://floodsafe.example.com',
+      BCRYPT_ROUNDS: '12',
+    });
+
+    expect(env.COOKIE_SECURE).toBe(true);
+  });
+
+  it('rejects SameSite=none without a secure cookie', () => {
+    expect(() =>
+      loadEnv({
+        ...base,
+        COOKIE_SAME_SITE: 'none',
+        COOKIE_SECURE: 'false',
+      }),
+    ).toThrow(/secure/);
+  });
+
+  it('rejects weak bcrypt rounds in production', () => {
+    expect(() =>
+      loadEnv({
+        ...base,
+        NODE_ENV: 'production',
+        CORS_ORIGINS: 'https://floodsafe.example.com',
+        BCRYPT_ROUNDS: '4',
+      }),
+    ).toThrow(/BCRYPT_ROUNDS/);
+  });
+
+  it('rejects out-of-range token lifetimes', () => {
+    expect(() => loadEnv({ ...base, ACCESS_TOKEN_TTL_MINUTES: '0' })).toThrow(/ACCESS_TOKEN_TTL_MINUTES/);
+    expect(() => loadEnv({ ...base, REFRESH_TOKEN_TTL_DAYS: '31' })).toThrow(/REFRESH_TOKEN_TTL_DAYS/);
   });
 });

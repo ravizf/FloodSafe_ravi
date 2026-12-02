@@ -3,9 +3,12 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.constants import DISCLAIMER
+from app.core.dependencies import require_roles
 from app.database.session import check_database, get_db
+from app.models import User
 from app.services import ml_registry
 from app.services.geo import detect_spatial_capability
+from app.services.legacy_auth_monitor import legacy_auth_usage
 from app.services.platform_status import platform_status
 
 router = APIRouter(tags=["System"])
@@ -37,6 +40,18 @@ def health(db: Session = Depends(get_db)) -> dict:
 @router.get("/system/status", summary="Unified capability and verification status")
 def system_status(db: Session = Depends(get_db)) -> dict:
     return platform_status(db)
+
+
+@router.get(
+    "/system/legacy-auth-usage",
+    summary="Legacy FastAPI authentication usage counters (admin)",
+)
+def system_legacy_auth_usage(_: User = Depends(require_roles("ADMIN"))) -> dict:
+    """Evidence for the staged legacy-auth retirement decision.
+
+    Counts are process-local and contain no credentials or client identifiers.
+    """
+    return legacy_auth_usage()
 
 
 @router.get("/system/info", summary="Build and architecture metadata")

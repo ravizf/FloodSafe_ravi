@@ -1,11 +1,12 @@
 import type { DatabaseStatus } from '../config/database';
 import { env } from '../config/env';
+import { SERVICE_PHASE } from '../config/service';
 
 export interface HealthReport {
   status: 'ok' | 'degraded';
   service: string;
   version: string;
-  phase: 'phase-1-foundation';
+  phase: typeof SERVICE_PHASE;
   environment: string;
   timestamp: string;
   uptimeSeconds: number;
@@ -35,7 +36,7 @@ export function buildHealthReport(database: DatabaseStatus): HealthReport {
     status: ready ? 'ok' : 'degraded',
     service: env.SERVICE_NAME,
     version: env.SERVICE_VERSION,
-    phase: 'phase-1-foundation',
+    phase: SERVICE_PHASE,
     environment: env.NODE_ENV,
     timestamp: new Date().toISOString(),
     uptimeSeconds: Math.round(process.uptime()),

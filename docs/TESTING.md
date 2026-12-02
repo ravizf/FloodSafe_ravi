@@ -1,16 +1,16 @@
 # FloodSafe Test Guide
 
 This document records the test matrix for the legacy FloodSafe 1.x stack and the
-new FloodSafe 2.0 Phase 1 Express service, with the commands that were actually
-executed on the development machine.
+FloodSafe 2.0 Express service, with the commands that were actually executed on
+the development machine.
 
 ## 1. Test matrix
 
 | Layer | Runner | Location | Count |
 |---|---|---|---|
-| FastAPI API and domain tests | pytest | `backend/tests/` | 35 |
-| React UI and client tests | Vitest + Testing Library | `frontend/src/test/` | 16 |
-| Express Phase 1 foundation | Vitest + Supertest | `server/tests/` | 22 |
+| FastAPI API and domain tests | pytest | `backend/tests/` | Current run blocked before Python starts; 64 is a historical reported run |
+| React UI and client tests | Vitest + Testing Library | `frontend/src/test/` | 23 (2026-12-02) |
+| Express 2.0 service | Vitest + Supertest / Socket.IO client | `server/tests/` | 140 (2026-12-02) |
 | TypeScript build | `tsc` / `tsc -b` | `frontend/`, `server/` | compile check |
 | Production bundle | Vite build | `frontend/` | compile check |
 
@@ -22,7 +22,32 @@ $env:OPENBLAS_NUM_THREADS='1'; $env:OMP_NUM_THREADS='1'
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-Expected result: `35 passed`.
+Historical result previously reported: **64 passed** — 35 legacy API/domain
+tests, 20 mocked Express bridge tests, and 9 real cross-service integration
+tests. An earlier security note says 69, so historical totals are inconsistent.
+Neither result was reproduced in the current audit: the project interpreter
+fails before starting Python with “The file cannot be accessed by the system.”
+See `docs/FLOODSAFE_2.0_PROGRESS.md`.
+
+Runtime diagnosis on 2026-12-02: `backend/.venv/pyvenv.cfg` points to a
+Windows Store `WindowsApps` CPython 3.13.14 path whose `python.exe` and
+`python3.exe` are zero-byte aliases. `uv 0.11.4` has no installed managed
+runtime. A project-local uv install of available CPython 3.13.12 was attempted
+with registry registration disabled, but DNS could not resolve the official
+Astral/GitHub distribution hosts. The existing venv was not changed. Exact
+retry command:
+
+```powershell
+cd C:\me\code\floodsafe3\backend
+.\.venv\Scripts\python.exe -m pytest -q
+```
+
+Result: process creation fails before pytest starts. No FastAPI tests, including
+real Express integration tests, ran in this audit. Existing real integration
+cases cover linked active identity/role capping, suspended and role-changed
+users, revoked family, changed/removed link, never-linked account, unreachable
+authority, foreign service key and PostgreSQL non-writeback. Real timeout and
+malformed-body cases are not present in that harness; they remain unverified.
 
 The API tests use an in-memory SQLite database and do not modify the local
 PostgreSQL database. The OpenBLAS/OMP thread limits avoid a slow BLAS thread
@@ -42,6 +67,35 @@ Coverage areas:
 - data management and provenance
 - IoT ingestion and idempotency
 - notification sandbox delivery
+- Express 2.0 → FastAPI token bridge (`tests/test_express_bridge.py` and
+  `tests/test_express_integration.py`)
+
+### Bridge coverage
+
+`backend/tests/test_express_bridge.py` proves that:
+
+- an Express token with a linked `legacySub` authenticates only after the
+  signed `ath`-bound RS256 assertion is accepted by Express introspection;
+- the signed Express `appRole` is checked against its compatibility role and
+  applied as a least-privilege in-memory PostgreSQL user role;
+- an unlinked Express account receives `403`;
+- an unknown legacy user receives `401`;
+- a wrong secret, wrong issuer, wrong audience, `typ=refresh` or an expired token
+  is rejected;
+- a revoked/logged-out family, suspended account or changed role returns
+  `{active:false}` and FastAPI returns `401`;
+- introspection timeout, connection failure, non-200 response or an invalid
+  service assertion makes FastAPI fail closed with `503`;
+- disabling `EXPRESS_JWT_SECRET` rejects bridged tokens;
+- legacy FastAPI-issued tokens continue to work.
+
+`backend/tests/test_express_integration.py` additionally starts the real Express
+app (`server/tests/integration/express-authority-harness.ts`) with
+`mongodb-memory-server` and a runtime-generated RSA key pair, then drives FastAPI
+over live HTTP. It covers active, suspended, role-changed, revoked,
+legacy-link-changed and never-linked sessions, plus unreachable-authority and
+foreign-key failure. It is skipped only when Node.js or `server/node_modules` is
+unavailable.
 
 ## 3. Legacy frontend (React)
 
@@ -52,7 +106,8 @@ npm test
 npm run build
 ```
 
-Expected result: `16 passed` and a successful Vite production build.
+Latest verified result: `20 passed` across 10 files and a successful Vite
+production build.
 
 `NODE_OPTIONS` caps the V8 heap because the test run plus TypeScript transform
 can exceed the default heap on low-memory machines.
@@ -65,7 +120,7 @@ Coverage areas:
 - telemetry filtering
 - role-aware UI behaviour
 
-## 4. Express Phase 1 service
+## 4. Express 2.0 service
 
 ```powershell
 cd C:\me\code\floodsafe3\server
@@ -74,7 +129,7 @@ npm test
 npm run build
 ```
 
-Expected result: type-check clean, `22 passed`, and a successful `dist/` build.
+Expected result: type-check clean, `65 passed`, and a successful `dist/` build.
 
 The Vitest configuration is `vitest.config.mts` and runs test files in a single
 fork with file parallelism disabled, because `mongodb-memory-server` and
@@ -89,16 +144,27 @@ Mongoose share global connection state.
 3. `/usr/bin/mongod` or `/usr/local/bin/mongod`.
 
 If none exists, `mongodb-memory-server` downloads a binary on first run. The
-Phase 1 tests never touch the development database; they start an ephemeral
-instance and stop it afterwards.
+tests never touch the development database; they start an ephemeral instance and
+stop it afterwards.
 
-### Phase 1 coverage areas
+### Test setup
+
+`tests/setup.ts` sets a test-only `JWT_ACCESS_SECRET`, `BCRYPT_ROUNDS=4` (so the
+suite stays fast) and disables the global and auth rate limiters. The auth tests
+therefore exercise lockout rather than the HTTP limiter. Production enforces
+bcrypt cost ≥ 12.
+
+### Coverage areas
 
 | File | Covers |
 |---|---|
-| `tests/env.test.ts` | defaults, numeric/boolean parsing, MongoDB URI validation, CORS wildcard/path/trailing-slash rules, production HTTPS rule, trust-proxy parsing |
+| `tests/env.test.ts` | defaults, numeric/boolean parsing, MongoDB URI validation, CORS rules, production HTTPS, trust proxy, JWT secret length/placeholder, cookie security, bcrypt floor, token lifetime ranges |
+| `tests/auth.test.ts` | registration, duplicate email (case-insensitive), role-injection rejection, password hashing, weak/invalid input, login, timing-equalised unknown user, lockout, suspension, `/me` |
+| `tests/session.test.ts` | rotation and hash storage, reuse detection and family revocation, CSRF enforcement, logout/revocation, expired access token, suspension |
+| `tests/rbac.test.ts` | the full four-role matrix, `/me` permissions, route denial, DB-role precedence over token role, admin listing, role/status changes, self-modification and last-admin protection, legacy link, audit filtering and secret-free payloads |
+| `tests/bridge.test.ts` | access-token claims (`sub`, `legacySub`, `appRole`, `role`, `permissions`, `iss`, `aud`, `typ`, `jti`, `exp`), unlinked accounts, opaque refresh token, forged signature |
 | `tests/health.test.ts` | healthy and degraded health, liveness, readiness `200`/`503`, request IDs, malformed JSON, unknown routes |
-| `tests/system.test.ts` | capability report (`auth`, `socketIO`, `gemini` reported as `false`), root service description, no secrets in the payload |
+| `tests/system.test.ts` | Phase 2 capability report, role list, token TTLs, root service description, no secrets |
 | `tests/error-handler.test.ts` | `AppError` status/code/details, unknown-error redaction, 404 envelope |
 | `tests/mongo.test.ts` | real Mongoose connect through `mongodb-memory-server`, readiness through HTTP, clean disconnect |
 
@@ -117,6 +183,15 @@ Then:
 Invoke-RestMethod http://localhost:4000/api/v2/health
 Invoke-RestMethod http://localhost:4000/api/v2/health/ready
 Invoke-RestMethod http://localhost:4000/api/v2/system/info
+
+# Register a citizen
+$session = Invoke-RestMethod -Method Post `
+  -Uri http://localhost:4000/api/v2/auth/register `
+  -ContentType 'application/json' `
+  -Body '{"name":"Smoke Test","email":"smoke@example.com","password":"Password12345"}'
+
+$headers = @{ Authorization = "Bearer $($session.accessToken)" }
+Invoke-RestMethod http://localhost:4000/api/v2/auth/me -Headers $headers
 ```
 
 Expected:
@@ -124,27 +199,77 @@ Expected:
 - `health.status` is `ok`
 - `health.checks.mongodb.status` is `up`
 - `health/ready` returns `200` with `status: ready`
-- `system/info` reports `phase: phase-1-foundation` and `authentication`,
-  `socketIO` and `gemini` as `false`
+- `system/info` reports the current service phase and implemented capability
+  flags; `gemini` is `true` only when `GEMINI_API_KEY` is configured, while
+  `legacyProxy` remains `false`
+- registration returns a `REGISTERED_CITIZEN` with `["public:read","ai:use"]`
+- `/auth/me` returns the same user
 
-## 6. Last verified run
+To exercise the bridge, link a legacy id first:
+
+```powershell
+# As an administrator
+Invoke-RestMethod -Method Patch `
+  -Uri "http://localhost:4000/api/v2/admin/users/$userId/legacy-link" `
+  -Headers $adminHeaders -ContentType 'application/json' `
+  -Body '{"legacyUserId":"1"}'
+```
+
+Then use the new access token against FastAPI `/api/auth/me`.
+
+## 6. Historical verified run
 
 | Check | Result |
 |---|---|
-| `pytest -q` (backend) | 35 passed |
+| `pytest -q` (backend) | 46 passed |
 | `npm test` (frontend) | 16 passed across 8 files |
 | `npm run build` (frontend) | succeeded |
 | `npm run typecheck` (server) | clean |
-| `npm test` (server) | 22 passed across 5 files |
+| `npm test` (server) | 65 passed across 9 files |
 | `npm run build` (server) | succeeded |
+| `npm audit` (server) | 0 vulnerabilities |
 | Live smoke test against a temporary `mongod` | health `ok`, Mongo `up`, readiness `ready` |
 
-## 7. What is not tested yet
+## 7. Historical FloodSafe 2.0 verification (2026-11-30)
 
-- Express authentication, RBAC and refresh rotation (Phase 2)
-- Mongoose domain models and CRUD (Phase 3)
-- Socket.IO/EventEmitter delivery (Phase 4)
-- Gemini provider and guardrails (Phase 5)
+- Express: `npm test` — **97 passed across 13 files**. The 8-test realtime
+  suite covers authentication, role-derived rooms, incident-room authorization,
+  safe alert/team/incident projections, role change revocation, and expiration
+  followed by refreshed-token reconnect.
+- Express typecheck and production build passed separately with memory-capped
+  TypeScript Go runtime settings.
+- Gemini suite: **12 passed**, including mocked structured generation,
+  malformed provider output, timeout/service fallback, access control,
+  incident ownership, rate limiting, and no-dispatch behavior.
+- Frontend at that milestone: **16 passed across 8 files**; production build passed.
+- FastAPI pytest was attempted but is **environment-blocked**, not passed; see
+  `docs/FLOODSAFE_2.0_PROGRESS.md` for exact interpreter evidence.
+
+## 8. Final audit verification (latest: 2026-12-02)
+
+The latest exact results are recorded in `docs/FINAL_ACCEPTANCE_REPORT.md` and
+`docs/FLOODSAFE_2.0_PROGRESS.md`: Express **140 tests / 17 files**, frontend
+**23 tests / 10 files**, both production builds, and Express typecheck passed.
+FastAPI is blocked in the current Windows runtime. Offline audits and final
+diff-check results are recorded there. No hosted or penetration test was run.
+
+## 9. Remaining test work
+
 - End-to-end browser tests against the Express gateway (Phase 6)
+- Distributed rate limiting across multiple instances
 - Load, soak or penetration testing
 - CI execution on a clean machine
+# Phase 3 checks
+
+From `server/`, run `npm test`, `npm run typecheck`, and `npm run build`.
+`tests/operations.test.ts` exercises citizen reporting/privacy, assignment
+concurrency, station reference validation/failures, audit creation and incident
+status transitions using MongoDB Memory Server and mocked HTTP responses.
+
+### Phase 6 frontend checks
+
+Run `npm test` and `npm run build` from `frontend/`. The new
+`expressAuth.test.tsx` checks Express login, role mapping and absence of a
+JavaScript refresh token; `apiRefresh.test.tsx` covers CSRF headers and retry;
+`operationsV2Panel.test.tsx` checks citizen reporting and hidden management
+controls. Exact final results are in the progress report.

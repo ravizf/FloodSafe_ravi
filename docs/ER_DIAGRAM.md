@@ -341,10 +341,10 @@ erDiagram
 
 ---
 
-## FloodSafe 2.0 MongoDB collections (planned, Phase 3)
+## FloodSafe 2.0 MongoDB collections
 
-Phase 1 creates **no** Mongoose models. The following collections are the
-approved 2.0 data model. Ownership is recorded in
+Phase 2 creates the identity, session and audit collections. The remaining
+collections are the approved Phase 3 domain model. Ownership is recorded in
 `docs/ADR/0003-data-ownership.md`; PostgreSQL remains the system of record for
 stations, readings, zones, predictions, simulations, shelters, response units,
 routes, legacy incidents, advisories and citizen reports.
@@ -362,16 +362,16 @@ erDiagram
     FLOOD_ALERTS ||--o{ AI_CONVERSATIONS : "drafts"
 ```
 
-| Collection | Purpose | Key fields |
-|---|---|---|
-| `users` | 2.0 identity | `email` (unique), `passwordHash`, `appRole`, `legacyUserId`, `isActive` |
-| `refreshTokens` | rotating refresh families | `tokenHash` (unique), `familyId`, `userId`, `expiresAt`, `revokedAt`, `replacedBy` |
-| `floodAlerts` | 2.0 alert lifecycle | `alertCode` (unique), `severity`, `status`, `zoneCode`, `legacyAdvisoryId`, `createdBy` |
-| `emergencyIncidents` | 2.0 command record | `incidentCode` (unique), `alertId`, `legacyIncidentId`, `status`, `commander`, `timeline` |
-| `responseTeams` | 2.0 team assignment | `teamCode` (unique), `responseUnitCode`, `incidentId`, `status`, `members`, `location` |
-| `notifications` | realtime delivery record | `recipientId`, `channel`, `incidentId`, `status`, `readAt`, `deliveredAt` |
-| `auditLogs` | append-only operational audit | `actorId`, `action`, `resourceType`, `resourceId`, `requestId`, `ip`, `createdAt` |
-| `aiConversations` | AI traceability | `userId`, `alertId`, `provider`, `prompt`, `response`, `approvalStatus`, `approvedBy` |
+| Collection | Purpose | Key fields | Phase |
+|---|---|---|---|
+| `users` | 2.0 identity | `email` (unique), `passwordHash`, `role`, `status`, `legacyUserId`, `failedLoginAttempts`, `lockoutUntil`, `lastLoginAt` | 2 |
+| `refreshTokens` | rotating refresh families | `tokenHash` (unique), `familyId`, `userId`, `expiresAt`, `revokedAt`, `replacedByTokenHash`, `lastUsedAt` | 2 |
+| `auditLogs` | append-only operational audit | `actorId`, `actorEmail`, `action`, `outcome`, `resourceType`, `resourceId`, `requestId`, `ip`, `userAgent`, `metadata` | 2 |
+| `floodAlerts` | 2.0 alert lifecycle | `alertCode` (unique), `severity`, `status`, `zoneCode`, `legacyAdvisoryId`, `createdBy` | 3 |
+| `emergencyIncidents` | 2.0 command record | `incidentCode` (unique), `alertId`, `legacyIncidentId`, `status`, `commander`, `timeline` | 3 |
+| `responseTeams` | 2.0 team assignment | `teamCode` (unique), `responseUnitCode`, `incidentId`, `status`, `members`, `location` | 3 |
+| `notifications` | realtime delivery record | `recipientId`, `channel`, `incidentId`, `status`, `readAt`, `deliveredAt` | 3 |
+| `aiConversations` | AI traceability | `userId`, `alertId`, `provider`, `prompt`, `response`, `approvalStatus`, `approvedBy` | 5 |
 
 ### Cross-store references
 
@@ -384,16 +384,39 @@ erDiagram
 No field is written by both stores. Values are stored as stable identifiers, not
 embedded copies of mutable legacy rows.
 
-### Planned indexes
+### Indexes
 
-- `users.email` unique; `users.legacyUserId` sparse unique.
-- `refreshTokens.tokenHash` unique; `refreshTokens.familyId`, `refreshTokens.userId`.
+Implemented in Phase 2:
+
+- `users.email` unique; `users.legacyUserId` unique **partial** on string values
+  so unlinked accounts storing `null` do not collide; `users.role + status`;
+  `users.createdAt`.
+- `refreshTokens.tokenHash` unique; `refreshTokens.familyId`;
+  `refreshTokens.userId + revokedAt`; `refreshTokens.expiresAt`.
+- `auditLogs.createdAt`; `auditLogs.actorId + createdAt`;
+  `auditLogs.action + createdAt`.
+
+Planned for Phase 3/5:
+
 - `floodAlerts.alertCode` unique; `floodAlerts.status + severity + createdAt`.
 - `emergencyIncidents.incidentCode` unique; `emergencyIncidents.status + createdAt`.
 - `responseTeams.teamCode` unique; `responseTeams.incidentId`.
 - `notifications.recipientId + createdAt`; `notifications.status`.
-- `auditLogs.actorId + createdAt`; `auditLogs.resourceType + resourceId`.
+- `auditLogs.resourceType + resourceId`.
 - `aiConversations.userId + createdAt`; `aiConversations.approvalStatus`.
 
-These indexes are defined in Phase 3 together with the Mongoose schemas and
-their validation tests.
+These remaining indexes are defined with their Mongoose schemas and validation
+tests in the phase that introduces each collection.
+# Phase 3 MongoDB operational relationships
+
+```mermaid
+erDiagram
+  USER ||--o{ INCIDENT : reports
+  USER ||--o{ FLOOD_ALERT : issues
+  RESPONSE_TEAM o|--o{ INCIDENT : assigned_to
+  INCIDENT o|--o| RESPONSE_TEAM : current_assignment
+  POSTGRES_STATION ||--o{ FLOOD_ALERT : referenced_by
+```
+
+`POSTGRES_STATION` is an external reference only; it is not a MongoDB collection.
+See [Phase 3](FLOODSAFE_2.0_PHASE_3.md) for fields and indexes.

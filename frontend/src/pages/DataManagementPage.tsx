@@ -63,7 +63,7 @@ export function DataManagementPage() {
   const { data: providerHealth, reload: reloadProviderHealth } = useApi<SourceHealth>('/data-sources/health');
   const { data: ingest } = useApi<IngestStatus>('/ingest/status');
 
-  const canWrite = user?.role === 'ADMIN' || user?.role === 'RESPONDER';
+  const canWrite = user?.appRole === 'ADMINISTRATOR';
 
   const runSync = async () => {
     if (!user) {
@@ -71,7 +71,7 @@ export function DataManagementPage() {
       return;
     }
     if (!canWrite) {
-      setNotice({ tone: 'error', text: 'Viewer accounts cannot trigger data-source adapters.' });
+      setNotice({ tone: 'error', text: 'Only administrators can trigger data-source adapters.' });
       return;
     }
     setBusy('sync');
@@ -100,7 +100,7 @@ export function DataManagementPage() {
       return;
     }
     if (!canWrite) {
-      setNotice({ tone: 'error', text: 'Viewer accounts cannot trigger external adapters.' });
+      setNotice({ tone: 'error', text: 'Only administrators can trigger external adapters.' });
       return;
     }
     setBusy(`sync-${source.id}`);

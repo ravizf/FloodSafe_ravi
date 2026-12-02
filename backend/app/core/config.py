@@ -11,6 +11,7 @@ Security notes
 """
 
 import logging
+import re
 import secrets
 from functools import lru_cache
 from typing import List
@@ -36,6 +37,7 @@ _INSECURE_SECRET_MARKERS = (
 
 _MIN_SECRET_LENGTH = 32
 _RELAXED_ENVIRONMENTS = {"development", "test"}
+_KEY_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 
 class Settings(BaseSettings):
@@ -51,6 +53,22 @@ class Settings(BaseSettings):
     secret_key: str = ""
     algorithm: str = "HS256"
     access_token_expire_minutes: int = 480
+
+    # Express 2.0 authentication bridge. When configured, FastAPI also accepts
+    # access tokens issued by the Express gateway for users linked through a
+    # numeric ``legacySub`` claim. Empty disables the bridge.
+    express_jwt_secret: str = ""
+    express_jwt_issuer: str = "floodsafe-express"
+    express_jwt_audience: str = "floodsafe-api"
+    express_auth_introspection_url: str = ""
+    express_auth_introspection_private_key: str = ""
+    express_auth_introspection_issuer: str = "floodsafe-fastapi"
+    express_auth_introspection_audience: str = "floodsafe-express-introspection"
+    # Optional key id sent in the assertion `kid` header. Required when Express
+    # is configured with FASTAPI_INTROSPECTION_PUBLIC_KEYS so rotation can
+    # select the matching public key. Empty keeps the legacy single-key mode.
+    express_auth_introspection_key_id: str = ""
+    express_auth_introspection_timeout_seconds: float = 3.0
 
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173"
     seed_on_startup: bool = False
@@ -205,6 +223,56 @@ class Settings(BaseSettings):
 
         if not 0 < self.refresh_token_expire_days <= 90:
             raise ValueError("REFRESH_TOKEN_EXPIRE_DAYS must be between 1 and 90")
+
+        express_secret = (self.express_jwt_secret or "").strip()
+        introspection_url = (self.express_auth_introspection_url or "").strip()
+        introspection_key = (self.express_auth_introspection_private_key or "").strip()
+        if bool(introspection_url) != bool(introspection_key):
+            raise ValueError(
+                "EXPRESS_AUTH_INTROSPECTION_URL and "
+                "EXPRESS_AUTH_INTROSPECTION_PRIVATE_KEY must be configured together"
+            )
+        if introspection_url:
+            from urllib.parse import urlparse
+
+            parsed = urlparse(introspection_url)
+            if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
+                raise ValueError("EXPRESS_AUTH_INTROSPECTION_URL must be an HTTP(S) URL without embedded credentials")
+            if not self.is_relaxed_environment and parsed.scheme != "https":
+                raise ValueError("EXPRESS_AUTH_INTROSPECTION_URL must use HTTPS outside development")
+        if not 0.25 <= self.express_auth_introspection_timeout_seconds <= 10:
+            raise ValueError("EXPRESS_AUTH_INTROSPECTION_TIMEOUT_SECONDS must be between 0.25 and 10 seconds")
+        key_id = (self.express_auth_introspection_key_id or "").strip()
+        if key_id and not _KEY_ID_PATTERN.fullmatch(key_id):
+            raise ValueError(
+                "EXPRESS_AUTH_INTROSPECTION_KEY_ID must be 1-64 characters of letters, digits, dot, underscore or hyphen"
+            )
+        if express_secret and not self.is_relaxed_environment and not (introspection_url and introspection_key):
+            raise ValueError(
+                "Express token bridge requires EXPRESS_AUTH_INTROSPECTION_URL and "
+                "EXPRESS_AUTH_INTROSPECTION_PRIVATE_KEY outside development"
+            )
+        if introspection_key:
+            try:
+                from jose import jwt
+
+                jwt.encode(
+                    {
+                        "sub": self.express_auth_introspection_issuer,
+                        "iss": self.express_auth_introspection_issuer,
+                        "aud": self.express_auth_introspection_audience,
+                    },
+                    introspection_key.replace("\\n", "\n"),
+                    algorithm="RS256",
+                )
+            except Exception as exc:
+                raise ValueError("EXPRESS_AUTH_INTROSPECTION_PRIVATE_KEY must be a valid RSA private key") from exc
+
+        if express_secret and not self.is_relaxed_environment:
+            if len(express_secret) < _MIN_SECRET_LENGTH:
+                raise ValueError("EXPRESS_JWT_SECRET must be at least 32 characters outside development")
+            if any(marker in express_secret.lower() for marker in _INSECURE_SECRET_MARKERS):
+                raise ValueError("EXPRESS_JWT_SECRET looks like a placeholder")
 
     def _resolve_secret_key(self) -> None:
         configured = (self.secret_key or "").strip()

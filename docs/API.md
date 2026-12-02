@@ -517,20 +517,159 @@ No endpoint invents a live integration, and no endpoint sends an operational eme
 
 ---
 
-## 5. FloodSafe 2.0 Phase 1 — Express API gateway
+## 5. FloodSafe 2.0 Phase 2 — Express API gateway
 
-The Phase 1 service is separate from the legacy API and listens on port `4000`
-under `/api/v2`.
+The 2.0 service is separate from the legacy API and listens on port `4000`
+under `/api/v2`. The current frontend uses Express for 2.0 authentication.
+FastAPI now verifies each Express access token online before accepting it, which
+makes Express session revocation effective across both services. Legacy FastAPI
+authentication routes remain reachable and continue accepting legacy tokens, so
+Express is still not the single issuer across the whole application. The staged
+cutover and remaining bridge limits are described in
+[`SECURITY.md`](SECURITY.md#8-known-limitations) and
+[`ENVIRONMENT.md`](ENVIRONMENT.md#5-staged-legacy-authentication-migration).
 
-| Method | Path | Purpose |
-|---|---|---|
-| `GET` | `/` | Service description and links |
-| `GET` | `/api/v2/health` | API and MongoDB summary; `200` with `degraded` if MongoDB is down |
-| `GET` | `/api/v2/health/live` | Liveness; always `200` while the process is alive |
-| `GET` | `/api/v2/health/ready` | Readiness; `200` when MongoDB is up, `503` otherwise |
-| `GET` | `/api/v2/system/info` | Phase and capability report |
+### 5.1 Platform
 
-### Error envelope
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| `GET` | `/` | public | Service description and links |
+| `GET` | `/api/v2/health` | public | API and MongoDB summary; `200` with `degraded` if MongoDB is down |
+| `GET` | `/api/v2/health/live` | public | Liveness; always `200` while the process is alive |
+| `GET` | `/api/v2/health/ready` | public | Readiness; `200` when MongoDB is up, `503` otherwise |
+| `GET` | `/api/v2/system/info` | public | Phase, capability, role and auth-policy report |
+
+### 5.2 Authentication
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| `POST` | `/api/v2/auth/register` | public | Create a `REGISTERED_CITIZEN` and start a session |
+| `POST` | `/api/v2/auth/login` | public | Sign in with email and password |
+| `POST` | `/api/v2/auth/refresh` | refresh cookie + CSRF | Rotate the refresh token, return a new access token |
+| `POST` | `/api/v2/auth/logout` | refresh cookie + CSRF (or bearer + CSRF) | Revoke the token family and clear cookies |
+| `GET` | `/api/v2/auth/me` | bearer | Current user and effective permissions |
+| `POST` | `/api/v2/internal/auth/introspect` | RS256 service assertion | Internal: confirm an access token's current session state |
+
+`register` accepts only `name`, `email` and `password`; a supplied `role` is
+rejected with `400`. Registration always creates a `REGISTERED_CITIZEN`.
+
+`login` accepts `email` and `password`. Failures return a generic
+`INVALID_CREDENTIALS` error, and repeated failures lock the account with
+`429 ACCOUNT_LOCKED`.
+
+Both return:
+
+```json
+{
+  "user": {
+    "id": "66f1...",
+    "name": "Aarav Citizen",
+    "email": "aarav@example.com",
+    "role": "REGISTERED_CITIZEN",
+    "status": "ACTIVE",
+    "legacyUserId": null,
+    "lastLoginAt": "2026-11-29T09:15:00.000Z",
+    "createdAt": "2026-11-29T09:15:00.000Z",
+    "updatedAt": "2026-11-29T09:15:00.000Z",
+    "permissions": ["public:read", "ai:use"]
+  },
+  "accessToken": "<jwt>",
+  "csrfToken": "<random>",
+  "tokenType": "Bearer",
+  "expiresIn": 900,
+  "refreshExpiresIn": 604800
+}
+```
+
+The refresh token is only set as an `httpOnly` cookie (`fs_refresh`) scoped to
+`/api/v2/auth`. A readable `fs_csrf` cookie must be echoed in the
+`X-CSRF-Token` header on `refresh` and `logout`; a missing or mismatched value
+returns `403 CSRF_INVALID`.
+
+### 5.3 Administration
+
+All administrative endpoints require a bearer token and enforce the central
+permission matrix on the current database role.
+
+| Method | Path | Permission | Purpose |
+|---|---|---|---|
+| `GET` | `/api/v2/admin/users` | `user:manage` | Paginated list; filters `role`, `status`, `page`, `limit` |
+| `PATCH` | `/api/v2/admin/users/:id/role` | `user:manage` | Change role; revokes the target's sessions |
+| `PATCH` | `/api/v2/admin/users/:id/status` | `user:manage` | `ACTIVE` or `SUSPENDED` |
+| `PATCH` | `/api/v2/admin/users/:id/legacy-link` | `user:manage` | Set or clear the legacy PostgreSQL id |
+| `GET` | `/api/v2/admin/audit-logs` | `audit:read` | Paginated trail; filters `action`, `actorId` |
+
+Self-modification is blocked (`409 SELF_MODIFICATION_FORBIDDEN`), and the last
+active administrator cannot be demoted or suspended (`409 LAST_ADMIN_PROTECTED`).
+
+### 5.4 Roles and permissions
+
+| Permission | ADMINISTRATOR | EMERGENCY_AUTHORITY | FIELD_RESPONDER | REGISTERED_CITIZEN |
+|---|:---:|:---:|:---:|:---:|
+| `user:manage` | yes | no | no | no |
+| `alert:manage` | yes | yes | no | no |
+| `incident:manage` | yes | yes | yes | no |
+| `team:manage` | yes | yes | no | no |
+| `advisory:manage` | yes | yes | no | no |
+| `public:read` | yes | yes | yes | yes |
+| `ai:use` | yes | yes | yes | yes |
+| `audit:read` | yes | yes | no | no |
+
+### 5.5 FastAPI bridge
+
+Access tokens carry `sub` (MongoDB id), `legacySub` (PostgreSQL id, when
+linked), `appRole`, `role` (legacy `ADMIN`/`RESPONDER`/`VIEWER`), `permissions`,
+`sid` (refresh-token family id), `typ`, `iss`, `aud`, `jti`, `iat` and `exp`.
+
+FastAPI verifies these tokens with `EXPRESS_JWT_SECRET`, then confirms the exact
+token online with Express:
+
+```http
+POST /api/v2/internal/auth/introspect
+Authorization: Bearer <RS256 service assertion>
+Content-Type: application/json
+
+{ "accessToken": "<Express access token>" }
+```
+
+The assertion is signed by FastAPI's private key and contains `sub`, `iss`,
+`aud`, `typ=service-introspection`, `jti`, `iat`, `exp` (30 s) and `ath`
+(base64url SHA-256 of the access token). Express verifies the RSA signature,
+issuer, audience, purpose, 45-second maximum age and token binding before
+answering.
+
+Express responds with `{ "active": false }` or the current identity:
+
+```json
+{
+  "active": true,
+  "sub": "66f1...",
+  "legacySub": "42",
+  "appRole": "EMERGENCY_AUTHORITY",
+  "role": "RESPONDER",
+  "sid": "a1b2...",
+  "jti": "8f3c..."
+}
+```
+
+Introspection rejects expired tokens, revoked or reused refresh families,
+suspended accounts, changed roles, removed/changed `legacySub` links and tokens
+without a session family. FastAPI requires the response claims to equal the
+signed token claims and returns `401` for `{active:false}`. Transport failures,
+service-assertion rejection or a malformed response return `503`; FastAPI never
+falls back to trusting the JWT alone.
+
+FastAPI then resolves the PostgreSQL user named by `legacySub`. It validates the
+Express `appRole` and compatibility `role` pair, then uses a least-privilege
+in-memory role: Administrator → `ADMIN`, Emergency Authority → `RESPONDER`,
+Field Responder and Registered Citizen → `VIEWER`. This does not overwrite the
+role in PostgreSQL. A token without a linked legacy account returns `403`.
+
+Legacy FastAPI-issued tokens still work, so direct legacy login remains enabled
+until the staged cutover is approved. Configuration, key separation and rotation
+are documented in [`ENVIRONMENT.md`](ENVIRONMENT.md).
+
+### 5.6 Error envelope
 
 ```json
 {
@@ -546,9 +685,87 @@ under `/api/v2`.
 `details` appears only when structured context exists. Unknown errors never
 expose stack traces or database messages.
 
-### Scope
+### 5.7 Scope
 
-Phase 1 does not implement authentication, RBAC, domain CRUD, Socket.IO,
-EventEmitter, Gemini or the legacy proxy. The legacy `/api` endpoints above
-remain served by FastAPI until the Phase 6 cutover. See
-`docs/FLOODSAFE_2.0_PHASE_0_1.md`.
+Phase 2 delivered authentication, RBAC, audit logging and the FastAPI bridge.
+Phase 3 operational REST APIs are documented below, and Phase 4 adds the
+Socket.IO events in section 7. Gemini remains planned for Phase 5. The legacy
+`/api` endpoints above remain served by FastAPI until the Phase 6 cutover. See
+`docs/FLOODSAFE_2.0_PHASE_2.md` and `docs/FLOODSAFE_2.0_PHASE_4.md`.
+# Express Phase 3 APIs
+
+Flood operations endpoints are served from `/api/v2`: `/alerts`, `/incidents`,
+and `/teams` (including their item, status, assignment, and availability
+subroutes). Public alert reads expose active unexpired alerts. Incident routes
+require authentication; citizen reports are scoped to their authenticated
+reporter. Mutations use the central Phase 2 permissions. Full endpoint table is
+in [Phase 3 documentation](FLOODSAFE_2.0_PHASE_3.md). Existing FastAPI endpoints
+remain available under `/api` and remain the source of truth for stations,
+readings, predictions, and advisories.
+
+## Express Phase 4 real-time events
+
+Socket.IO is hosted by the Express HTTP server. A connection must provide an
+Express access JWT in `auth.accessToken` (or `auth.token`); query-string tokens
+are not accepted. The socket verifies issuer, audience, expiry and token type,
+then reloads the active account and requires the database role to match the
+claim. Connections are disconnected when their access token expires. Clients
+should refresh credentials and reconnect, then reload REST snapshots after a
+reconnection because event delivery is live-only and has no replay buffer.
+
+The server automatically joins authenticated users to `user:{id}`,
+`role:{role}`, `alerts:public`, and `teams:public`. Clients cannot select those
+rooms. Incident rooms require `incident:join` with an ObjectId; the server
+checks current ownership, team membership, or manager role on every join and
+rechecks room members before sending a later private update. `incident:leave`
+accepts the incident identifier.
+
+| Event | Audience | Payload |
+|---|---|---|
+| `alert:updated` | Authenticated users | Approved active, unexpired alert projection |
+| `alert:removed` | Authenticated users | Alert ID after it becomes inactive/expired |
+| `operations:alert` | Current administrators and emergency authorities | Alert management projection, including issuer and PostgreSQL station reference |
+| `operations:incident` | Current administrators and emergency authorities | Safe incident projection |
+| `incident:updated` | Reporter, currently assigned team members, and authorized incident-room members | Safe incident projection without reporter/team identifiers |
+| `team:availability` | Authenticated users | Public team projection |
+| `operations:team` | Current administrators and emergency authorities | Public team projection |
+| `auth:expired` | The expiring connection | `{code: "TOKEN_EXPIRED"}`, then disconnect |
+
+Clients may send `incident:join` and `incident:leave`; all operational update
+events are server-originated from the EventEmitter bridge.
+
+## Express Phase 5 AI assistance
+
+All routes require an access JWT and `ai:use` permission (currently granted to
+all four application roles). Requests are limited to 10 per minute per client.
+The Gemini key is read only from Express `GEMINI_API_KEY`; it is never sent to
+the browser. Provider output is validated against a task-specific schema. The
+response is `{item:{provider,output,advisoryOnly:true,humanReviewRequired:true}}`.
+If no key is configured or the provider fails, the endpoint returns a
+deterministic safe fallback with `provider:"fallback"`.
+
+| Method | Endpoint | Request | Scope |
+|---|---|---|---|
+| POST | `/api/v2/ai/flood-summary` | `{context}` | Summarizes supplied situation text; it is not a verified forecast |
+| POST | `/api/v2/ai/incident-summary` | `{incidentId}` | Applies the Phase 3 incident visibility/ownership rules |
+| POST | `/api/v2/ai/response-suggestions` | `{incidentId}` | Non-binding options for human review; performs no dispatch or mutation |
+| POST | `/api/v2/ai/safety-guidance` | `{question}` | General public safety information; defers to local authorities |
+
+Input schemas are strict and bounded. Prompts treat supplied fields as
+untrusted data and instruct the provider to ignore embedded instructions. The
+backend uses the Google Gemini Interactions REST API with `store:false`, a
+15-second default timeout, bounded response size, and strict local Zod
+validation. Configure `GEMINI_MODEL` and `GEMINI_REQUEST_TIMEOUT_MS` in the
+server environment. See [Phase 5 documentation](FLOODSAFE_2.0_PHASE_5.md).
+
+## Phase 6 browser integration
+
+The React Emergency Operations page calls the Express endpoints for public
+alerts, incident reporting/feed, response-team listing/availability, alert
+lifecycle controls, incident assignment/status, and team creation. Incident
+feeds and AI safety guidance require an authenticated Express session; the
+browser does not submit reporter identity. Public responses use approved
+fields. The existing CAP advisory and PostgreSQL response-unit features
+continue to use FastAPI. For local development, Vite routes `/api/v2/*` to
+Express and legacy `/api/*` to FastAPI; `/socket.io` is proxied to Express.
+See [Phase 6 documentation](FLOODSAFE_2.0_PHASE_6.md).

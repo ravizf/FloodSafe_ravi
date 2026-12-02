@@ -178,6 +178,11 @@ See [API.md](API.md) for the endpoint reference.
 | SMS / cell broadcast gateway | Not configured | No authority gateway; CAP XML is a preview only |
 | PostGIS geometry columns | Verified, currently OS-blocked | Migration `0005` added geometry columns, GiST indexes and triggers, and native `ST_*` queries were verified. Smart App Control now blocks the unsigned DLL, so the same intact database serves the GeoJSON fallback. |
 | Docker Compose | Included, not verified locally | Configuration exists; do not assume it was run |
+| Express 2.0 auth, RBAC and audit | Implemented (Phase 2) | `server/src/auth`, `server/src/middleware/authenticate.ts`, `server/src/services` |
+| Express 2.0 → FastAPI token bridge | Implemented (Phase 2) | `backend/app/core/security.py`, `backend/app/core/dependencies.py`, `backend/tests/test_express_bridge.py` |
+| Express 2.0 domain CRUD | Implemented (Phase 3) | `server/src/models`, `server/src/routes/operations.routes.ts` |
+| Socket.IO / EventEmitter | Implemented (Phase 4) | `server/src/realtime`, JWT-bound rooms and domain event bridge |
+| Gemini AI | Implemented (Phase 5 backend) | `server/src/ai/gemini.service.ts`, `server/src/routes/ai.routes.ts`; frontend UI is Phase 6 |
 
 ## 6. Runtime notes
 
@@ -187,7 +192,7 @@ See [API.md](API.md) for the endpoint reference.
 - Freshness is computed from the newest sensor reading; use `python -m app.database.refresh` to update demonstration timestamps.
 - No external credentials or live feeds are configured.
 
-## 7. FloodSafe 2.0 Phase 1 — Express gateway
+## 7. FloodSafe 2.0 — Express gateway
 
 The 2.0 service is additive and lives in `server/`. It does not replace the
 FastAPI API or the React frontend.
@@ -198,7 +203,7 @@ React SPA (unchanged)
   +-- /api/v2/* ---> Express 2.0 gateway -> MongoDB
 ```
 
-Phase 1 provides:
+### Phase 1 — foundation
 
 - Express 5 + TypeScript application factory (`server/src/app.ts`)
 - Process entry point and graceful shutdown (`server/src/server.ts`)
@@ -210,8 +215,70 @@ Phase 1 provides:
   consistent error envelopes (`server/src/middleware/`)
 - Vitest + Supertest tests, including a real in-memory MongoDB connection
 
-Phase 1 does **not** implement authentication, RBAC, domain CRUD, Socket.IO,
-EventEmitter, Gemini, the legacy proxy or frontend integration. The
-`/api/v2/system/info` response reports those capabilities as `false`.
+### Phase 2 — authentication authority, RBAC and audit
 
-See `docs/FLOODSAFE_2.0_PHASE_0_1.md` and `docs/ADR/` for the decisions.
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant E as Express 2.0
+    participant M as MongoDB
+    participant F as FastAPI (legacy)
+
+    U->>E: POST /api/v2/auth/login
+    E->>M: Load user + bcrypt hash
+    E->>E: Verify bcrypt, check lockout/status
+    E->>M: Store hashed refresh token (family)
+    E-->>U: Access JWT + httpOnly refresh cookie + CSRF cookie
+    U->>E: GET /api/v2/auth/me (Bearer)
+    E->>M: Reload user, check status and role
+    E-->>U: Profile + permissions
+    U->>F: GET /api/auth/me (same Bearer)
+    F->>F: Verify with EXPRESS_JWT_SECRET (iss/aud/typ)
+    F->>F: Resolve PostgreSQL user by legacySub
+    F-->>U: Legacy response
+```
+
+- Express owns `users`, `refreshTokens` and `auditLogs` in MongoDB.
+- Access tokens live 15 minutes and carry `sub`, `legacySub`, `appRole`,
+  `role`, `permissions`, `iss`, `aud` and `jti`.
+- Refresh tokens are opaque, SHA-256-hashed, rotated per use and grouped into
+  families with reuse detection.
+- Authorization uses a central four-role matrix and the **current** database
+  role on Express APIs, so role changes and suspensions take effect immediately
+  there. Logout revokes refresh families; an already issued access JWT remains
+  valid until expiry.
+- FastAPI verifies Express tokens with `EXPRESS_JWT_SECRET`, applies the
+  Express role cap to an in-memory PostgreSQL user, and requires a linked active
+  PostgreSQL account. It does not check live Express status/session revocation.
+  Legacy FastAPI authentication endpoints and tokens remain enabled for
+  compatibility, so the single-issuer decision is not fully realized yet.
+- `GET /api/v2/system/info` reports `authentication`, `rbac`, `auditLogs` and
+  `fastapiBridge`, `socketIO` and `eventEmitter` as `true`; `gemini` reflects
+  whether a server key is configured and `legacyProxy` remains `false`.
+
+See `docs/FLOODSAFE_2.0_PHASE_2.md` and `docs/ADR/` for the decisions.
+# FloodSafe 2.0 data ownership update
+
+Express/MongoDB owns authentication, audit records, flood alerts, incidents and
+response teams. FastAPI/PostgreSQL owns monitoring stations, telemetry,
+predictions and advisories. Express checks alert station references through the
+FastAPI station detail endpoint with a bounded timeout; no PostgreSQL entities
+are duplicated in MongoDB. Details and assignment consistency limitations are
+documented in [Phase 3](FLOODSAFE_2.0_PHASE_3.md).
+
+The Socket.IO server is attached to the Express HTTP server. A process-local
+EventEmitter carries domain identifiers after successful writes; the gateway
+reloads current persisted records and emits approved projections to authorized
+rooms. Socket events do not become a second source of record.
+
+## Phase 6 browser integration
+
+The unchanged React route table authenticates against Express. The access JWT
+is sent to both Express `/api/v2` and existing FastAPI `/api` resource routes;
+the rotating refresh credential stays in an httpOnly Express cookie. Vite
+proxies `/api/v2` and `/socket.io` to Express port 4000, while `/api` continues
+to FastAPI port 8000. The operations page combines its original PostgreSQL
+records with a separately labeled MongoDB-backed FloodSafe 2.0 panel. A
+frontend Socket.IO bridge refreshes snapshots on authorized events and uses
+the Express cookie refresh path after token expiry. No PostgreSQL copies of
+MongoDB alerts, incidents, or response teams were introduced.

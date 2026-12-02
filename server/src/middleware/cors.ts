@@ -5,7 +5,7 @@ import { env } from '../config/env';
 import { ForbiddenError } from '../utils/errors';
 
 const ALLOWED_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'];
-const ALLOWED_HEADERS = ['Authorization', 'Content-Type', 'Accept', 'X-Request-Id'];
+const ALLOWED_HEADERS = ['Authorization', 'Content-Type', 'Accept', 'X-Request-Id', 'X-CSRF-Token'];
 
 export function buildCorsOptions(): CorsOptions {
   return {

@@ -180,14 +180,17 @@ The MongoDB integration test uses `mongodb-memory-server`, reusing an installed
 
 - MongoDB is installed as a Windows service but was stopped during the audit;
   it must be started before `npm run dev`.
-- The Express service is not yet wired into the frontend, Render or Docker.
 - The rate limiter is in-process and is not distributed.
-- Authentication, authorization, domain CRUD, realtime and AI are not
-  implemented yet.
-- The legacy FastAPI proxy is not implemented yet; `/api` still points directly
-  to FastAPI in development.
-- The `mongodb-memory-server` test downloads a MongoDB binary on first run.
+- `mongodb-memory-server` reuses an installed `mongod` when present and may
+  download a binary on first run otherwise.
 - No CI workflow has been added yet.
+- Phase 2 authentication, RBAC, audit logging and the FastAPI bridge are now
+  implemented; see [`FLOODSAFE_2.0_PHASE_2.md`](FLOODSAFE_2.0_PHASE_2.md).
+  The bridge hardening (token introspection with RS256 service assertions) is
+  recorded in [`SECURITY.md`](SECURITY.md) and
+  [`FINAL_ACCEPTANCE_REPORT.md`](FINAL_ACCEPTANCE_REPORT.md).
+- Legacy FastAPI `/api/auth` endpoints remain enabled during the staged
+  migration; Express is the frontend's issuer but not yet the only issuer.
 
 ## 11. Preservation of existing functionality
 
@@ -200,6 +203,9 @@ The MongoDB integration test uses `mongodb-memory-server`, reusing an installed
 
 ## 12. Next phase
 
-Phase 2 will add Express authentication, JWT access/refresh rotation, bcrypt,
-four-role RBAC, audit logging and the FastAPI token bridge. It will not start
-until this phase is approved.
+Phase 2 added Express authentication, JWT access/refresh rotation, bcrypt,
+four-role RBAC, audit logging and the FastAPI token bridge. Later phases added
+the operational, realtime, AI, frontend and deployment work. See
+[`FLOODSAFE_2.0_PROGRESS.md`](FLOODSAFE_2.0_PROGRESS.md) for the current
+status; FastAPI bridge revocation and the staged legacy-auth cutover are
+tracked in [`SECURITY.md`](SECURITY.md).

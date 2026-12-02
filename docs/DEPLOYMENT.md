@@ -1,7 +1,7 @@
 # FloodSafe Deployment Notes
 
-This document separates the existing deployment preparation from the planned
-2.0 deployment. No hosted 2.0 deployment has been executed.
+This document separates existing deployment configuration from the prepared
+FloodSafe 2.0 topology. No hosted 2.0 deployment has been executed.
 
 ## 1. Existing FloodSafe 1.x
 
@@ -20,10 +20,12 @@ This document separates the existing deployment preparation from the planned
 
 See `docs/RENDER_DEPLOYMENT.md` for the legacy steps.
 
-## 2. Phase 1 Express service
+## 2. FloodSafe 2.0 services
 
-Phase 1 is local-only. It is not yet added to `render.yaml`, Docker Compose or
-the frontend build.
+Phase 2–6 Express and frontend configuration is prepared in `render.yaml` and
+the frontend build. The Express service has `autoDeploy: false`; this session
+has not applied the Blueprint or deployed a service. Atlas and signing secrets
+are intentional manual Blueprint inputs.
 
 Local run:
 
@@ -41,14 +43,14 @@ Health checks:
 - Readiness: `GET /api/v2/health/ready`
 - Summary: `GET /api/v2/health`
 
-## 3. Planned 2.0 deployment (not executed)
+## 3. Prepared 2.0 topology (not deployed)
 
-When Phase 6/7 is approved, the expected topology is:
+The prepared topology is:
 
 | Resource | Platform | Notes |
 |---|---|---|
 | React static site | Render static site | Existing `floodsafe-web` |
-| Express gateway | Render web service | New Node service from `server/` |
+| Express gateway | Render web service | `floodsafe-express` from `server/`, manual deploy only |
 | FastAPI legacy/ML | Render web service | Existing `floodsafe-api` |
 | MongoDB | MongoDB Atlas | New 2.0 operational store |
 | PostgreSQL | Render managed PostgreSQL | Existing legacy store |
@@ -68,10 +70,23 @@ LOG_LEVEL=info
 TRUST_PROXY=1
 RATE_LIMIT_ENABLED=true
 SERVICE_VERSION=2.0.0
+JWT_ACCESS_SECRET=<at-least-32-random-bytes>
+COOKIE_SECURE=true
+COOKIE_SAME_SITE=none
+FASTAPI_BASE_URL=https://floodsafe-api.onrender.com
 ```
 
-Future phases will add JWT keys, Gemini and Socket.IO configuration. Do not add
-them until the corresponding phase is implemented.
+Phase 2–6 variables are in the service template. Set the same high-entropy
+value in Express `JWT_ACCESS_SECRET` and FastAPI `EXPRESS_JWT_SECRET` to enable
+the compatibility bridge. The bridge also requires a separate RS256 pair:
+FastAPI holds `EXPRESS_AUTH_INTROSPECTION_PRIVATE_KEY` and Express holds the
+matching `FASTAPI_INTROSPECTION_PUBLIC_KEY`; never reuse the JWT secret for
+this pair. Express has a manual `MONGODB_URI` (Atlas). Gemini is
+optional and remains in deterministic fallback mode until `GEMINI_API_KEY` is
+set manually. Set the frontend's `VITE_EXPRESS_API_BASE_URL` and
+`VITE_SOCKET_URL` to the final Express hostname. For unrelated custom domains,
+use `COOKIE_SAME_SITE=none`, `COOKIE_SECURE=true`, and exact `CORS_ORIGINS`;
+review cookie domain and browser policy before enabling production login.
 
 ### Deployment checks
 
@@ -84,10 +99,40 @@ them until the corresponding phase is implemented.
 7. Rollback path: redeploy the previous commit; MongoDB changes must be
    backward-compatible.
 
+`VITE_API_BASE_URL` points to the existing FastAPI `/api`; the Express API base
+is configured separately with `VITE_EXPRESS_API_BASE_URL` ending in `/api/v2`.
+`VITE_SOCKET_URL` is the Express origin. The prepared static-site Content
+Security Policy allows only same-origin resources plus the configured FastAPI,
+Express and CARTO tile hosts. Update those entries if service hostnames change.
+
+FastAPI's `EXPRESS_JWT_SECRET` must exactly match Express `JWT_ACCESS_SECRET`;
+the Render Blueprint prompts for these as manual secrets. Do not paste either
+value in source control. The bridge additionally needs a separate RS256 pair:
+put the private key only in FastAPI (`EXPRESS_AUTH_INTROSPECTION_PRIVATE_KEY`)
+and the public key only in Express (`FASTAPI_INTROSPECTION_PUBLIC_KEY`), with a
+matching HTTPS `EXPRESS_AUTH_INTROSPECTION_URL`. See
+[`ENVIRONMENT.md`](ENVIRONMENT.md). Set Express `COOKIE_SECURE=true`; use `none` for
+cross-site deployment cookies and confirm the browser's third-party cookie
+policy before relying on cross-site hosting. Prefer a shared custom site
+registrable domain where possible. Confirm Atlas is a replica-set deployment
+if atomic cross-document assignment transactions are required; standalone
+MongoDB does not provide those transactions and uses reservation recovery.
+
+Before any later deploy, validate Blueprint environment references, Atlas
+network access, secure cookie behavior in a real browser, both API origins,
+FastAPI bridge claims, health/readiness, static deep links, and the exact CSP.
+The Express Render service is configured with `autoDeploy: false`. The
+Blueprint has not been applied and no deployment was performed in this work.
+
 ## 4. Rollback
 
-- Phase 1 is additive; removing the Node service does not affect the legacy
-  application.
+- Removing the Express service restores the legacy API topology, but the
+  Phase 6 frontend depends on Express authentication for user sessions. Roll
+  back the frontend build and Express/FastAPI bridge together; removing Express
+  alone will break login and v2 operations.
+- Express stores only the new MongoDB domains; its removal does not modify the
+  PostgreSQL-owned data schema, although the current Phase 6 browser needs the
+  service for authentication and v2 operations.
 - Keep `main` at the last verified legacy commit as the fallback.
 - Do not run destructive MongoDB migrations without a tested rollback.
 - Keep `server/.env` and Atlas credentials outside version control.

@@ -26,6 +26,12 @@ export const errorHandler: ErrorRequestHandler = (error, request, response, _nex
     code = error.code;
     message = error.expose ? error.message : 'The request could not be completed.';
     details = error.details;
+
+    if (error.headers) {
+      for (const [headerName, headerValue] of Object.entries(error.headers)) {
+        response.setHeader(headerName, headerValue);
+      }
+    }
   } else {
     const bodyParserError = error as BodyParserError;
     if (bodyParserError?.type === 'entity.parse.failed') {

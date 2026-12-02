@@ -13,6 +13,9 @@
 FloodSafe is a full-stack command-centre prototype for urban flood risk. It combines:
 
 - a **React 18 / TypeScript** single-page application with ten working pages;
+- a FloodSafe 2.0 Express/MongoDB service for central authentication, RBAC,
+  audited flood alerts, incidents, response teams, realtime updates and
+  backend-only advisory AI, integrated into the existing operations page;
 - a **FastAPI** REST API with JWT authentication and role-based write access;
 - a **PostgreSQL 16** relational database managed with Alembic migrations;
 - a transparent, explainable **weighted-index risk engine**, with an optional trained classifier;
@@ -76,12 +79,20 @@ report submission and advisory acknowledgement; all other writes require a role.
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | End-to-end pipeline, component architecture, authentication sequence, implementation status |
 | [docs/ER_DIAGRAM.md](docs/ER_DIAGRAM.md) | Complete Mermaid ER diagram, relationships, indexes and constraints |
 | [docs/API.md](docs/API.md) | Every endpoint, role matrix, request examples, error format and demo login instructions |
-| [docs/SETUP.md](docs/SETUP.md) | Full local setup for the legacy stack and the Phase 1 Express service |
+| [docs/SETUP.md](docs/SETUP.md) | Full local setup for the legacy stack and the FloodSafe 2.0 Express service |
 | [docs/TESTING.md](docs/TESTING.md) | Test matrix, commands and expected results |
-| [docs/SECURITY.md](docs/SECURITY.md) | Implemented controls, threat model and Phase 2 security plan |
+| [docs/SECURITY.md](docs/SECURITY.md) | Implemented controls, threat model and Phase 3+ security plan |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | Existing Render preparation and planned 2.0 topology |
 | [docs/CAPSTONE_SYLLABUS_MAPPING.md](docs/CAPSTONE_SYLLABUS_MAPPING.md) | Syllabus concept-to-code mapping |
 | [docs/FLOODSAFE_2.0_PHASE_0_1.md](docs/FLOODSAFE_2.0_PHASE_0_1.md) | Phase 0/1 decisions, architecture, verification and known issues |
+| [docs/FLOODSAFE_2.0_PHASE_2.md](docs/FLOODSAFE_2.0_PHASE_2.md) | Phase 2 authentication, RBAC, audit and FastAPI bridge |
+| [docs/FLOODSAFE_2.0_PROGRESS.md](docs/FLOODSAFE_2.0_PROGRESS.md) | Verified milestones, exact tests, and next steps |
+| [docs/FLOODSAFE_2.0_PHASE_3.md](docs/FLOODSAFE_2.0_PHASE_3.md) | MongoDB operational APIs, RBAC, and consistency limits |
+| [docs/FLOODSAFE_2.0_PHASE_4.md](docs/FLOODSAFE_2.0_PHASE_4.md) | Socket.IO authentication, event scopes and tests |
+| [docs/FLOODSAFE_2.0_PHASE_5.md](docs/FLOODSAFE_2.0_PHASE_5.md) | Gemini AI safety and backend integration |
+| [docs/FLOODSAFE_2.0_PHASE_6.md](docs/FLOODSAFE_2.0_PHASE_6.md) | Authentication, operations, realtime and AI frontend integration |
+| [docs/FLOODSAFE_2.0_PHASE_7.md](docs/FLOODSAFE_2.0_PHASE_7.md) | Security review and regression results |
+| [docs/FLOODSAFE_2.0_PHASE_8.md](docs/FLOODSAFE_2.0_PHASE_8.md) | Deployment readiness; no deployment performed |
 | [docs/ADR/](docs/ADR/) | Architecture decision records for coexistence, auth authority and data ownership |
 
 Interactive API documentation is also served by the running backend at
@@ -107,17 +118,40 @@ the portable spatial path remains active.
 and USGS NWIS adapters; authenticated IoT ingestion; local `.eml` email outbox and mock SMS sink;
 in-process rate limiting, refresh-token rotation and account lockout.
 
-### FloodSafe 2.0 (Phase 1)
+### FloodSafe 2.0 (Phase 2)
 
-The additive 2.0 service lives in [`server/`](server/README.md). Phase 1 is the Node.js + Express +
-TypeScript foundation: MVC structure, Zod-validated environment configuration, MongoDB/Mongoose
-connection, liveness/health/readiness endpoints, consistent error handling, structured logging and
-tests. It runs on port `4000` under `/api/v2`.
+The additive 2.0 service lives in [`server/`](server/README.md). It runs on port `4000` under
+`/api/v2`; the current frontend uses it for authentication. Legacy FastAPI
+login/token endpoints remain reachable for compatibility, so Express is not
+yet the only issuer across the whole application. See the final acceptance
+report for bridge revocation and test limitations.
 
-Phase 1 deliberately does **not** implement authentication, RBAC, domain CRUD, Socket.IO,
-EventEmitter, Gemini, the legacy proxy or frontend integration. `GET /api/v2/system/info` reports
-those capabilities as `false`. See
-[docs/FLOODSAFE_2.0_PHASE_0_1.md](docs/FLOODSAFE_2.0_PHASE_0_1.md).
+Phase 1 delivered the Node.js + Express + TypeScript foundation: MVC structure, Zod-validated
+environment configuration, MongoDB/Mongoose connection, liveness/health/readiness endpoints,
+consistent error handling, structured logging and tests.
+
+Phase 2 adds:
+
+- Mongoose `User`, `RefreshToken` and `AuditLog` models.
+- bcrypt password hashing, account lockout and a dedicated auth rate limiter.
+- 15-minute HS256 access tokens and rotating, hashed refresh tokens with families and reuse
+  detection.
+- httpOnly refresh cookies and double-submit CSRF protection.
+- A central four-role permission matrix (`ADMINISTRATOR`, `EMERGENCY_AUTHORITY`,
+  `FIELD_RESPONDER`, `REGISTERED_CITIZEN`) enforced server-side.
+- Append-only audit logging for authentication and administrative actions.
+- A FastAPI token bridge: Express tokens with a linked `legacySub` are accepted by the legacy API,
+  while legacy FastAPI tokens keep working.
+- `npm run seed:admin` for bootstrapping an administrator.
+
+Phase 2 delivered authentication, RBAC, audit and the FastAPI token bridge.
+Phase 3 operational APIs, Phase 4 authenticated real-time events, and the Phase
+5 backend Gemini assistant are implemented. The legacy proxy and full frontend
+integration remain in later phases. See the
+[Phase 2](docs/FLOODSAFE_2.0_PHASE_2.md),
+[Phase 3](docs/FLOODSAFE_2.0_PHASE_3.md),
+[Phase 4](docs/FLOODSAFE_2.0_PHASE_4.md), and
+[Phase 5](docs/FLOODSAFE_2.0_PHASE_5.md) reports.
 
 ---
 
@@ -155,10 +189,11 @@ floodsafe3/
 |   +-- DEPLOYMENT.md
 |   +-- CAPSTONE_SYLLABUS_MAPPING.md
 |   +-- FLOODSAFE_2.0_PHASE_0_1.md
+|   +-- FLOODSAFE_2.0_PHASE_2.md
 |   +-- ADR/
 +-- server/
-|   +-- src/                # Express app, config, controllers, routes, middleware
-|   +-- tests/              # Vitest + Supertest Phase 1 tests
+|   +-- src/                # Express app, config, auth, controllers, routes, middleware
+|   +-- tests/              # Vitest + Supertest tests
 |   +-- .env.example
 |   +-- package.json
 |   +-- README.md
@@ -862,3 +897,25 @@ learning with honest evaluation, geospatial data handling, authenticated ingesti
 notification delivery, role-based workflows and honest data provenance. It is intended for
 coursework, demonstration and further research. It must not be used to make real emergency-management
 decisions.
+# Phase 3 operational APIs
+
+Express owns MongoDB flood alerts, incidents and response teams; stations,
+readings, predictions and advisories remain FastAPI/PostgreSQL-owned. Configure
+`FASTAPI_BASE_URL` for station reference checks. See
+[`docs/FLOODSAFE_2.0_PHASE_3.md`](docs/FLOODSAFE_2.0_PHASE_3.md) for routes,
+permissions, setup and operational limitations.
+
+# Phase 4 real-time events
+
+The Express server now authenticates Socket.IO connections with Express access
+JWTs and emits authorized alert, incident, assignment and team availability
+updates. See [`docs/FLOODSAFE_2.0_PHASE_4.md`](docs/FLOODSAFE_2.0_PHASE_4.md)
+for the event contract, security rules and integration-test results.
+
+# Phase 5 backend AI assistance
+
+Express provides Gemini-backed flood summaries, authorized incident summaries,
+non-binding response suggestions, and citizen safety guidance. Configure
+`GEMINI_API_KEY` only in `server/.env`; model output is validated, marked for
+human review, and never dispatches teams or publishes official alerts. See
+[`docs/FLOODSAFE_2.0_PHASE_5.md`](docs/FLOODSAFE_2.0_PHASE_5.md).

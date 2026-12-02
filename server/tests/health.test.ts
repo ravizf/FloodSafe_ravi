@@ -25,7 +25,7 @@ describe('health endpoints', () => {
 
     expect(response.status).toBe(200);
     expect(response.body.status).toBe('ok');
-    expect(response.body.phase).toBe('phase-1-foundation');
+    expect(response.body.phase).toBe('phase-6-frontend-integration');
     expect(response.body.checks.api.status).toBe('up');
     expect(response.body.checks.mongodb.status).toBe('up');
     expect(response.body.checks.mongodb.readyState).toBe(1);

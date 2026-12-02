@@ -9,12 +9,26 @@ from app.api.router import api_router
 from app.core.config import settings
 from app.core.constants import DISCLAIMER
 from app.core.rate_limit import request_limiter
+from app.services.legacy_auth_monitor import record_legacy_auth_use
 
 # Methods and headers the SPA actually uses. Keeping this explicit avoids the
 # permissive "*" defaults and narrows the browser attack surface.
 ALLOWED_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 ALLOWED_HEADERS = ["Authorization", "Content-Type", "Accept", "X-Ingest-Key"]
 RATE_LIMIT_EXEMPT_PATHS = {"/api/health", "/api/system/status"}
+
+# Legacy FastAPI authentication issued its own JWTs. Express 2.0 is the target
+# authentication authority; these endpoints stay functional during the staged
+# migration and advertise their deprecation on every response.
+LEGACY_AUTH_PATHS = {
+    f"{settings.api_prefix}/auth/login",
+    f"{settings.api_prefix}/auth/token",
+    f"{settings.api_prefix}/auth/refresh",
+    f"{settings.api_prefix}/auth/logout",
+}
+LEGACY_AUTH_WARNING = (
+    '299 - "Legacy FloodSafe authentication endpoint; migrate to the Express 2.0 auth API"'
+)
 
 
 def _client_ip(request: Request) -> str:
@@ -89,6 +103,13 @@ async def security_headers(request: Request, call_next):
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "no-referrer")
     response.headers.setdefault("Cache-Control", "no-store")
+
+    if request.method != "OPTIONS" and request.url.path in LEGACY_AUTH_PATHS:
+        record_legacy_auth_use(request.url.path)
+        response.headers.setdefault("Deprecation", "true")
+        response.headers.setdefault("Warning", LEGACY_AUTH_WARNING)
+        response.headers.setdefault("X-FloodSafe-Legacy-Auth", "true")
+
     return response
 
 

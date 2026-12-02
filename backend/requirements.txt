@@ -16,5 +16,6 @@ scikit-learn==1.6.0
 joblib==1.4.2
 shapely==2.0.6
 httpx==0.28.1
+rsa==4.9.1
 pytest==8.3.4
 pytest-cov==6.0.0

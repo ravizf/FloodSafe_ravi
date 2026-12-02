@@ -12,22 +12,31 @@ const databaseUp: DatabaseStatus = {
 };
 
 describe('system information', () => {
-  it('describes only the capabilities implemented in Phase 1', async () => {
+  it('describes the capabilities implemented in FloodSafe 2.0', async () => {
     const app = createApp({ databaseStatus: () => databaseUp });
     const response = await request(app).get('/api/v2/system/info');
 
     expect(response.status).toBe(200);
-    expect(response.body.phase).toBe('phase-1-foundation');
+    expect(response.body.phase).toBe('phase-6-frontend-integration');
     expect(response.body.capabilities).toMatchObject({
       express: true,
       mongodb: true,
-      authentication: false,
-      rbac: false,
+      authentication: true,
+      rbac: true,
+      auditLogs: true,
+      fastapiBridge: true,
       legacyProxy: false,
-      socketIO: false,
-      eventEmitter: false,
-      gemini: false,
+      socketIO: true,
+      eventEmitter: true,
+      gemini: true,
     });
+    expect(response.body.auth.roles).toEqual([
+      'ADMINISTRATOR',
+      'EMERGENCY_AUTHORITY',
+      'FIELD_RESPONDER',
+      'REGISTERED_CITIZEN',
+    ]);
+    expect(response.body.auth.accessTokenTtlSeconds).toBe(900);
     expect(response.body.database.state).toBe('up');
   });
 
@@ -38,6 +47,7 @@ describe('system information', () => {
     expect(response.status).toBe(200);
     expect(response.body.service).toBe('floodsafe-api-v2');
     expect(response.body.links.health).toBe('/api/v2/health');
-    expect(JSON.stringify(response.body)).not.toMatch(/mongodb\+srv|password|secret/i);
+    expect(response.body.links.login).toBe('/api/v2/auth/login');
+    expect(JSON.stringify(response.body)).not.toMatch(/mongodb\+srv|passwordHash|jwt_access_secret|secret/i);
   });
 });

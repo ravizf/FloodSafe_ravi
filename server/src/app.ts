@@ -1,10 +1,12 @@
 import compression from 'compression';
+import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import express, { type Express } from 'express';
 import helmet from 'helmet';
 
 import { env } from './config/env';
 import { getDatabaseStatus, type DatabaseStatus } from './config/database';
+import { SERVICE_PHASE } from './config/service';
 import { buildCorsOptions } from './middleware/cors';
 import { errorHandler, notFoundHandler } from './middleware/error-handler';
 import { buildRateLimiter } from './middleware/rate-limit';
@@ -39,6 +41,7 @@ export function createApp(dependencies: AppDependencies = {}): Express {
 
   app.use(express.json({ limit: '1mb' }));
   app.use(express.urlencoded({ extended: false, limit: '1mb' }));
+  app.use(cookieParser());
 
   app.use((_request, response, next) => {
     response.setHeader('Cache-Control', 'no-store');
@@ -49,7 +52,7 @@ export function createApp(dependencies: AppDependencies = {}): Express {
     response.status(200).json({
       service: env.SERVICE_NAME,
       version: env.SERVICE_VERSION,
-      phase: 'phase-1-foundation',
+      phase: SERVICE_PHASE,
       status: 'running',
       environment: env.NODE_ENV,
       links: {
@@ -57,10 +60,12 @@ export function createApp(dependencies: AppDependencies = {}): Express {
         live: `${env.API_PREFIX}/health/live`,
         ready: `${env.API_PREFIX}/health/ready`,
         system: `${env.API_PREFIX}/system/info`,
+        login: `${env.API_PREFIX}/auth/login`,
+        me: `${env.API_PREFIX}/auth/me`,
         legacyApi: '/api',
       },
       disclaimer:
-        'FloodSafe 2.0 is under active development. Phase 1 is the Express foundation only; authentication, domain modules, realtime events and AI are not enabled yet.',
+        'FloodSafe 2.0 includes centralized authentication, operational APIs, realtime updates and advisory AI. It remains an academic project and is not an operational emergency-warning system.',
     });
   });
 

@@ -40,3 +40,31 @@ def decode_access_token(token: str) -> dict[str, Any]:
         return jwt.decode(token, settings.secret_key, algorithms=[settings.algorithm])
     except JWTError as exc:  # pragma: no cover - converted by caller
         raise ValueError("Invalid or expired token") from exc
+
+
+def decode_express_access_token(token: str) -> dict[str, Any]:
+    """Verify an access token issued by the Express 2.0 authentication authority.
+
+    The bridge is enabled only when ``EXPRESS_JWT_SECRET`` is configured. Issuer,
+    audience and token type are validated so a token minted for another purpose
+    cannot be replayed against the legacy API.
+    """
+    secret = (settings.express_jwt_secret or "").strip()
+    if not secret:
+        raise ValueError("Express token bridge is not configured")
+
+    try:
+        payload = jwt.decode(
+            token,
+            secret,
+            algorithms=["HS256"],
+            audience=settings.express_jwt_audience,
+            issuer=settings.express_jwt_issuer,
+        )
+    except JWTError as exc:
+        raise ValueError("Invalid or expired token") from exc
+
+    if payload.get("typ") != "access":
+        raise ValueError("Invalid token type")
+
+    return payload

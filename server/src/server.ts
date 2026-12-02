@@ -3,6 +3,7 @@ import http from 'node:http';
 import { createApp } from './app';
 import { connectToDatabase, disconnectFromDatabase } from './config/database';
 import { env } from './config/env';
+import { attachRealtime } from './realtime/gateway';
 import { logger } from './utils/logger';
 
 async function start(): Promise<void> {
@@ -13,6 +14,7 @@ async function start(): Promise<void> {
 
   const app = createApp();
   const server = http.createServer(app);
+  const realtime = attachRealtime(server);
 
   server.listen(env.PORT, env.HOST, () => {
     logger.info(
@@ -35,12 +37,8 @@ async function start(): Promise<void> {
     }, env.SHUTDOWN_TIMEOUT_MS);
     forcedExit.unref();
 
-    server.close((serverError) => {
+    realtime.close(() => {
       void (async () => {
-        if (serverError) {
-          logger.error({ err: serverError }, 'HTTP server failed to close cleanly');
-        }
-
         try {
           await disconnectFromDatabase();
         } catch (databaseError) {
@@ -48,7 +46,7 @@ async function start(): Promise<void> {
         }
 
         clearTimeout(forcedExit);
-        process.exit(serverError ? 1 : 0);
+        process.exit(0);
       })();
     });
   };

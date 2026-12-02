@@ -4,6 +4,7 @@ import { AlertTriangle, Github, ShieldCheck, Waves } from 'lucide-react';
 import { Sidebar } from '@/components/layout/Sidebar';
 import { TopBar } from '@/components/layout/TopBar';
 import { LoginModal } from '@/components/LoginModal';
+import { RealtimeBridge } from '@/components/RealtimeBridge';
 
 export function AppLayout() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -74,6 +75,7 @@ export function AppLayout() {
         </main>
       </div>
       <LoginModal />
+      <RealtimeBridge />
     </div>
   );
 }
