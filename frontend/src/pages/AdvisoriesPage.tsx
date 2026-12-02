@@ -117,7 +117,7 @@ export function AdvisoriesPage() {
     status: 'ACTIVE',
   });
 
-  const canWrite = user?.role === 'ADMIN' || user?.role === 'RESPONDER';
+  const canWrite = user?.appRole === 'ADMINISTRATOR' || user?.appRole === 'EMERGENCY_AUTHORITY';
 
   const items = data?.items ?? [];
   const counts = useMemo(() => {
@@ -134,7 +134,7 @@ export function AdvisoriesPage() {
   const requireWriter = (): boolean => {
     if (canWrite) return true;
     if (!user) openLogin();
-    else setNotice({ tone: 'error', text: 'Viewer accounts cannot publish advisories. Sign in as an admin or responder.' });
+    else setNotice({ tone: 'error', text: 'Publishing legacy PostgreSQL advisories requires an administrator or emergency authority.' });
     return false;
   };
 
@@ -504,7 +504,7 @@ export function AdvisoriesPage() {
 
           {!canWrite && (
             <Alert tone="warning">
-              <ShieldAlert size={13} className="inline" /> You need an admin or responder session. The form will prompt for sign-in.
+              <ShieldAlert size={13} className="inline" /> Sign in as an administrator or emergency authority to publish legacy advisories.
             </Alert>
           )}
         </form>

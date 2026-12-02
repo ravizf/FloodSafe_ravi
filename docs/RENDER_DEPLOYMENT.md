@@ -200,3 +200,30 @@ Then in the browser:
 5. Dispatch one sandbox advisory and confirm it appears in delivery history.
 
 Only after these steps should the deployment be described as verified.
+
+## 5. FloodSafe 2.0 Express service preparation (not deployed)
+
+The Blueprint now also defines `floodsafe-express` from `server/` with
+`npm ci && npm run build`, `npm start`, and `/api/v2/health/live`. Its
+`autoDeploy` setting is false. The static build has separate settings for
+FastAPI (`VITE_API_BASE_URL`) and Express (`VITE_EXPRESS_API_BASE_URL`), plus
+`VITE_SOCKET_URL`; the existing ten routes are retained. The static security
+headers include a Content Security Policy for self-hosted code, the configured
+API origins, and CARTO raster map tiles.
+
+Before applying the Blueprint, provide a MongoDB Atlas URI and a random
+`JWT_ACCESS_SECRET` through the protected Render environment interface. Set
+FastAPI `EXPRESS_JWT_SECRET` to the exact same signing value as Express for the
+token bridge, and configure the separate RS256 pair: the private key only in
+FastAPI (`EXPRESS_AUTH_INTROSPECTION_PRIVATE_KEY`) and the public key only in
+Express (`FASTAPI_INTROSPECTION_PUBLIC_KEY`), with a matching HTTPS
+`EXPRESS_AUTH_INTROSPECTION_URL`. Set exact web origins in Express
+`CORS_ORIGINS`; production cookie settings require `COOKIE_SECURE=true` and a
+reviewed `COOKIE_SAME_SITE` value. Gemini stays disabled and returns safe
+fallbacks until a backend-only `GEMINI_API_KEY` is configured. Add service
+origins to the CSP if the final hostnames differ from those in `render.yaml`.
+
+No Blueprint apply, hosted deployment, production browser test, or live Atlas
+connection has been performed. Check deployment topology, cookie behavior,
+health/readiness, CORS, the FastAPI bridge, static deep links, and CSP after
+explicitly authorizing a deployment.

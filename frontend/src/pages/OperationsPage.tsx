@@ -33,6 +33,7 @@ import {
 } from '@/components/ui';
 import { formatDate, formatNumber, severityColor, statusStyle } from '@/utils/format';
 import { cn } from '@/utils/cn';
+import { OperationsV2Panel } from '@/components/OperationsV2Panel';
 import type {
   EvacuationRoute,
   FloodZone,
@@ -119,8 +120,8 @@ export function OperationsPage() {
     notes: '',
   });
 
-  const canWrite = user?.role === 'ADMIN' || user?.role === 'RESPONDER';
-  const canDelete = user?.role === 'ADMIN';
+  const canWrite = user?.appRole === 'ADMINISTRATOR' || user?.appRole === 'EMERGENCY_AUTHORITY';
+  const canDelete = user?.appRole === 'ADMINISTRATOR';
 
   const openIncidentCount = incidents?.items.filter((item) => item.status !== 'RESOLVED').length ?? 0;
   const availableUnits = units?.items.filter((unit) => unit.status === 'AVAILABLE').length ?? 0;
@@ -145,7 +146,7 @@ export function OperationsPage() {
   const requireWriter = (): boolean => {
     if (canWrite) return true;
     if (!user) openLogin();
-    else setNotice({ tone: 'error', text: 'Viewer accounts have read-only access. Sign in as an admin or responder.' });
+    else setNotice({ tone: 'error', text: user.appRole === 'FIELD_RESPONDER' ? 'This legacy operations panel is read-only for field responders. Use the Express incident actions above.' : 'This legacy operations panel requires an administrator or emergency authority.' });
     return false;
   };
 
@@ -317,14 +318,16 @@ export function OperationsPage() {
         }
       />
 
+      <OperationsV2Panel />
+
       {!user && (
         <Alert tone="info">
           You are viewing operations as a public observer. <button type="button" onClick={openLogin} className="font-semibold underline">Sign in</button> as an
-          admin or responder to update checklists, occupancy, unit status or route status.
+          administrator or emergency authority to update these legacy PostgreSQL demonstration records.
         </Alert>
       )}
-      {user?.role === 'VIEWER' && (
-        <Alert tone="warning">Viewer role is read-only. Operational writes require an admin or responder account.</Alert>
+      {user && !canWrite && (
+        <Alert tone="warning">Your role has read-only access to these legacy PostgreSQL records. Use the Express 2.0 panel above for your permitted actions.</Alert>
       )}
       {notice && <Alert tone={notice.tone} onClose={() => setNotice(null)}>{notice.text}</Alert>}
 

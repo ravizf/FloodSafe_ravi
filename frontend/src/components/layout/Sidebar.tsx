@@ -137,7 +137,7 @@ export function Sidebar({ open, onClose }: { open: boolean; onClose: () => void 
                 </div>
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-[11px] font-semibold text-slate-200">{user.full_name}</p>
-                  <p className="text-[9px] uppercase tracking-wider text-cyan-500">{user.role}</p>
+                  <p className="text-[9px] uppercase tracking-wider text-cyan-500">{user.appRole ?? user.role}</p>
                 </div>
                 <button
                   type="button"

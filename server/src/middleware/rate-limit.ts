@@ -1,0 +1,20 @@
+import type { RequestHandler } from 'express';
+import rateLimit from 'express-rate-limit';
+
+import { env } from '../config/env';
+
+export function buildRateLimiter(): RequestHandler {
+  return rateLimit({
+    windowMs: env.RATE_LIMIT_WINDOW_MS,
+    limit: env.RATE_LIMIT_MAX,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    skip: (request) => request.path.startsWith('/health') || request.path === '/',
+    message: {
+      error: {
+        code: 'RATE_LIMITED',
+        message: 'Too many requests. Retry after the indicated delay.',
+      },
+    },
+  });
+}

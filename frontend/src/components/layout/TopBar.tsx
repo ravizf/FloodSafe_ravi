@@ -60,6 +60,15 @@ export function TopBar({ onMenu }: { onMenu: () => void }) {
   const activeAdvisories = advisories?.total ?? 0;
   const advisoryLabel =
     activeAdvisories === 0 ? 'No active advisories' : `${activeAdvisories} active ${activeAdvisories === 1 ? 'advisory' : 'advisories'}`;
+  const roleDescription = user?.appRole === 'ADMINISTRATOR'
+    ? 'Administrator access, including user and operational management.'
+    : user?.appRole === 'EMERGENCY_AUTHORITY'
+      ? 'Emergency authority access for alerts, incidents, teams, and advisories.'
+      : user?.appRole === 'FIELD_RESPONDER'
+        ? 'Field responder access for incident reporting and permitted response updates.'
+        : user?.appRole === 'REGISTERED_CITIZEN'
+          ? 'Public data access, citizen incident reports, and safety guidance.'
+          : 'Sign in through Express to access protected operations.';
 
   return (
     <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-3 border-b border-white/[0.06] bg-navy-950/85 px-4 backdrop-blur-xl sm:px-6">
@@ -140,7 +149,7 @@ export function TopBar({ onMenu }: { onMenu: () => void }) {
               </div>
               <div className="hidden sm:block">
                 <p className="text-[10px] font-semibold leading-tight text-slate-200">{user.username}</p>
-                <p className="text-[8px] uppercase leading-tight tracking-wider text-cyan-500">{user.role}</p>
+                <p className="text-[8px] uppercase leading-tight tracking-wider text-cyan-500">{user.appRole ?? user.role}</p>
               </div>
               <ChevronDown
                 size={12}
@@ -158,18 +167,14 @@ export function TopBar({ onMenu }: { onMenu: () => void }) {
                   <p className="truncate text-[11px] font-semibold text-slate-200">{user.full_name}</p>
                   <p className="truncate text-[9px] text-slate-500">{user.email}</p>
                   <div className="mt-1.5 flex items-center gap-2">
-                    <Badge tone={user.role === 'ADMIN' ? 'CRITICAL' : user.role === 'RESPONDER' ? 'MODERATE' : 'ACTIVE'}>
-                      {user.role}
+                    <Badge tone={user.appRole === 'ADMINISTRATOR' ? 'CRITICAL' : user.appRole === 'EMERGENCY_AUTHORITY' ? 'MODERATE' : 'ACTIVE'}>
+                      {user.appRole ?? user.role}
                     </Badge>
                     <span className="text-[9px] text-slate-600">{user.is_active ? 'Session active' : 'Account inactive'}</span>
                   </div>
                 </div>
                 <div className="px-3 py-2 text-[9px] leading-relaxed text-slate-500">
-                  {user.role === 'VIEWER'
-                    ? 'Read-only access. Operational writes require an admin or responder account.'
-                    : user.role === 'RESPONDER'
-                      ? 'Operational writes enabled. Destructive deletes are admin-only.'
-                      : 'Full administrative access, including deletes and user management.'}
+                  {roleDescription}
                 </div>
                 <button
                   type="button"

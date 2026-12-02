@@ -89,7 +89,7 @@ export function CommunityPage() {
   }, [items]);
 
   const visible = filter === 'ALL' ? items : items.filter((item) => item.status === filter);
-  const canReview = user?.role === 'ADMIN' || user?.role === 'RESPONDER';
+  const canReview = user?.appRole === 'ADMINISTRATOR' || user?.appRole === 'EMERGENCY_AUTHORITY';
 
   const selectZone = (zoneId: string) => {
     const zone = zones?.items.find((item) => String(item.id) === zoneId);
@@ -136,7 +136,7 @@ export function CommunityPage() {
       return;
     }
     if (!canReview) {
-      setNotice({ tone: 'error', text: 'Viewer accounts cannot review reports. Sign in as an admin or responder.' });
+      setNotice({ tone: 'error', text: 'Reviewing community reports requires an administrator or emergency authority.' });
       return;
     }
     setReviewForm({ status, review_note: '' });

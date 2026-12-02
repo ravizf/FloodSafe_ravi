@@ -1,23 +1,34 @@
 export type RiskLevel = 'LOW' | 'MODERATE' | 'HIGH' | 'CRITICAL';
 export type Severity = 'MINOR' | 'MODERATE' | 'SEVERE' | 'EXTREME';
 export type Role = 'ADMIN' | 'RESPONDER' | 'VIEWER';
+export type AppRole = 'ADMINISTRATOR' | 'EMERGENCY_AUTHORITY' | 'FIELD_RESPONDER' | 'REGISTERED_CITIZEN';
 
 export interface User {
-  id: number;
+  id: number | string;
   username: string;
   email: string;
   full_name: string;
   role: Role;
+  appRole?: AppRole;
   is_active: boolean;
   created_at: string;
 }
 
-export interface LoginResponse {
-  access_token: string;
-  token_type: string;
-  user: User;
-  refresh_token?: string | null;
-  refresh_expires_in?: number | null;
+export interface ExpressUser {
+  id: string;
+  name: string;
+  email: string;
+  role: AppRole;
+  status: 'ACTIVE' | 'SUSPENDED';
+  createdAt: string | null;
+  permissions: string[];
+}
+
+export interface AuthSessionResponse {
+  accessToken: string;
+  tokenType: 'Bearer';
+  expiresIn: number;
+  user: ExpressUser;
 }
 
 export interface Page<T> {
