@@ -3,6 +3,35 @@
 This document records the security controls that are actually implemented and
 separates them from planned Phase 3+ work.
 
+## Current release posture (2026-12-02)
+
+- Release acceptance is **not granted**. All 140 Express tests passed when run
+  one file per sequential Vitest process. A single-process run still exhausts
+  host paging resources while starting workers; FastAPI tests and the real
+  Express–FastAPI integration could not run because the project Python launcher
+  cannot start.
+- Legacy FastAPI login/token/refresh and legacy JWT acceptance remain enabled.
+  External client usage is unknown. Do not retire this path until production
+  access evidence, client-owner confirmation, verified account linking, an
+  observation window and an approved rollback plan are complete.
+- Introspection assertion replay protection is process-local, capacity bounded
+  at 5,000 live IDs, and fails closed when full. It does not prevent replay
+  across multiple Express instances. A multi-instance deployment requires a
+  shared atomic store; no such store is configured, and the deployed instance
+  count is unknown.
+- The browser retains short-lived Express access JWTs in `localStorage` to
+  preserve existing FastAPI bearer calls and Socket.IO authentication. This
+  increases the impact of an XSS compromise; the refresh token remains in an
+  httpOnly cookie with CSRF checks on refresh/logout.
+- Express access JWTs use HS256, so FastAPI receives the same symmetric
+  verification secret. Online introspection and the MongoDB user/session checks
+  constrain accepted identity and role, but either service must be treated as
+  trusted with respect to token signing. An asymmetric Express access-token
+  migration has not been implemented; compromise of this shared secret requires
+  rotation and session revocation.
+- Render configuration parsed locally, but no deployment or hosted security
+  validation occurred. Offline dependency audits use cached advisory data.
+
 ## 1. Implemented in FloodSafe 1.x
 
 - bcrypt password hashing with 12 rounds.

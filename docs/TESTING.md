@@ -8,9 +8,9 @@ the development machine.
 
 | Layer | Runner | Location | Count |
 |---|---|---|---|
-| FastAPI API and domain tests | pytest | `backend/tests/` | Current run blocked before Python starts; 64 is a historical reported run |
-| React UI and client tests | Vitest + Testing Library | `frontend/src/test/` | 23 (2026-12-02) |
-| Express 2.0 service | Vitest + Supertest / Socket.IO client | `server/tests/` | 140 (2026-12-02) |
+| FastAPI API and domain tests | pytest | `backend/tests/` | Blocked before Python starts; prior 64/69 counts are historical and inconsistent |
+| React UI and client tests | Vitest + Testing Library | `frontend/src/test/` | 23 passed (2026-12-02 continuation) |
+| Express 2.0 service | Vitest + Supertest / Socket.IO client | `server/tests/` | 140 passed across 17 files when run one file per sequential process; ordinary full-suite run is host-resource-limited |
 | TypeScript build | `tsc` / `tsc -b` | `frontend/`, `server/` | compile check |
 | Production bundle | Vite build | `frontend/` | compile check |
 
@@ -245,13 +245,44 @@ Then use the new access token against FastAPI `/api/auth/me`.
 - FastAPI pytest was attempted but is **environment-blocked**, not passed; see
   `docs/FLOODSAFE_2.0_PROGRESS.md` for exact interpreter evidence.
 
-## 8. Final audit verification (latest: 2026-12-02)
+## 8. Final audit verification (latest: 2026-12-02 continuation)
 
 The latest exact results are recorded in `docs/FINAL_ACCEPTANCE_REPORT.md` and
-`docs/FLOODSAFE_2.0_PROGRESS.md`: Express **140 tests / 17 files**, frontend
-**23 tests / 10 files**, both production builds, and Express typecheck passed.
-FastAPI is blocked in the current Windows runtime. Offline audits and final
-diff-check results are recorded there. No hosted or penetration test was run.
+`docs/FLOODSAFE_2.0_PROGRESS.md`. Every Express test file passed in a separate,
+sequential Vitest process with default fork isolation: **17 files, 140 passed,
+0 skipped, 0 failed**. From `server/`, the command pattern was:
+
+```powershell
+$env:MONGOMS_VERSION='9.0.4'
+$env:NODE_OPTIONS='--max-old-space-size=384 --max-semi-space-size=8'
+npm.cmd test -- --maxWorkers=1 tests/<file>.test.ts
+```
+
+The installed system mongod is MongoDB 9.0.4 Win32 x64. A direct low-memory
+MongoMemoryServer probe started and stopped it cleanly; the temp dbpath was
+writable. No downloaded binary was present in the configured cache, and the
+x64 Visual C++ runtime is installed. A full-suite `npm.cmd test` still
+fails on this host: it reported the Windows “paging file is too small” error
+loading bcrypt, `EPERM` reading `parseurl/index.js`, and worker `spawn UNKNOWN`
+errors. At measurement, 0.45 GB physical memory and 1.60 GB pagefile were
+available (86% memory load). An earlier thread-pool attempt reported **31
+passed and 109 skipped** because suite-level `beforeAll` database startup
+failed; those skips were automatic and the repository contains no explicit
+`.skip` tests. Per-file execution avoids accumulated worker pressure without
+changing assertions.
+
+Express typecheck/build and frontend tests/build passed separately. FastAPI is
+blocked in the current Windows runtime. Offline audits passed; no hosted or
+penetration test was run. The earlier one-process attempts included a MongoDB
+`fassert()` with exit code `3221226505`, Node WebAssembly out-of-memory, and
+TypeScript-Go `VirtualAlloc` errno 1455. The `fassert()` was not reproduced by
+the isolated mongod probe; its exact inner cause is unavailable.
+
+The latest Express typecheck and production build each passed separately under
+reduced-memory PowerShell environment settings recorded in
+`docs/FLOODSAFE_2.0_PROGRESS.md`. FastAPI's exact attempted command was
+`.\\.venv\\Scripts\\python.exe -m pytest -q` from `backend/`; it exits before
+Python starts with “The file cannot be accessed by the system.”
 
 ## 9. Remaining test work
 

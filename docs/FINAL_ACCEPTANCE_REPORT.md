@@ -4,22 +4,85 @@ Audit date: 2026-12-02
 Branch: `feature/floodsafe-2.0`
 Disposition: **Full release not accepted**
 
-## Current verification update (2026-12-02)
+## Current verification update (2026-12-02 continuation)
 
-This update supersedes the prior “Exact final verification” results below where
-they conflict. A fresh run in this worktree passed **140 Express tests across 17
-files**, Express typecheck and production build, and **23 frontend tests across
-10 files** plus the frontend production build. Both offline npm audits reported
-zero vulnerabilities; the high-confidence credential scan found no matches.
-FastAPI is currently **blocked**, not passed: the configured project virtual
-environment fails before Python starts with Windows error “The file cannot be
-accessed by the system.” Historical docs disagree on the prior total (64 in the
-acceptance log, 69 in an earlier QA note); neither result was reproduced in
-this audit. See the progress log for exact commands and limits.
+The latest Express verification ran every test file in a separate sequential
+Vitest process with default fork isolation: **140 tests passed across 17 files,
+0 skipped, 0 failed**. The ordinary full-suite run remains resource-blocked:
+it exited 1 with 13 suites passed (93 tests), 2 suites failed and 2 worker-start
+errors. Windows reported “The paging file is too small” while loading
+`bcrypt.node`, `EPERM` reading `node_modules/parseurl/index.js`, and child
+`spawn UNKNOWN` (`errno: -4094`). An earlier attempt reported 31 passed and 109
+automatic skips after suite setup errors. A direct low-memory mongod probe
+started and stopped MongoDB 9.0.4 successfully from a writable temp dbpath.
+The x64 Visual C++ runtime v14.50.35719 is installed; the binary is Win32 x64,
+and `--version` succeeds. The test suite selected that installed system binary
+explicitly with `MONGOMS_VERSION=9.0.4`; no downloaded binary existed in the
+MongoMemoryServer cache. This points to host process/virtual-memory pressure,
+not a demonstrated binary or temp-permission fault. Resource readings were
+3.33 GB physical, 0.45 GB available, 13.33 GB pagefile, 1.60 GB available in
+pagefile, 86% memory load and 23.96 GB free disk. The precise inner cause of the
+earlier mongod `fassert()` was not retained; the safe per-file serial run passed.
+Express typecheck and production build passed separately. Frontend passed 23
+tests across 10 files and its production build. Offline dependency audits
+reported zero known vulnerabilities. The project Python launcher still fails
+before Python starts with “The file cannot be accessed by the system”; FastAPI
+tests and the real Express–FastAPI boundary are blocked, not passed. Historical
+FastAPI totals (64/69) are inconsistent and neither was reproduced.
+Exact commands and limitations are in the progress log.
 
 The service-assertion replay cache now fails closed with `503` at its 5,000 live
 entry capacity instead of evicting unexpired replay guards. A regression test
 covers saturation. Key ID overlap is supported through the configured key ring.
+
+## Acceptance levels (latest continuation)
+
+| Level | Status | Evidence / remaining gate |
+|---|---|---|
+| A. Implementation complete | Implemented with known migration gaps | Phases 1–8 functionality and documentation are present; legacy FastAPI issuance/acceptance remains by design, and no external-client inventory is available. |
+| B. Automated local verification complete | **Not complete** | All 140 Express tests passed when run in separate serial processes; the ordinary full-suite run remains pagefile-limited. Frontend tests/build and Express typecheck/build passed. FastAPI and real bridge tests are blocked before Python starts. |
+| C. Security hardening complete | **Not complete** | Legacy auth remains, replay prevention is process-local, access JWTs remain in localStorage, and the current real bridge regression could not be rerun. |
+| D. Hosted validation complete | **Not performed** | Render YAML parsed locally only; no deployed service, hosted browser flow, penetration test or load test was run. |
+| E. Ready for production release | **No** | Release remains not accepted until the critical regression, migration, replay-topology and hosted validation gates are resolved. |
+
+Minimum local environment action: use the documented per-file Express test
+command or provide more available virtual memory for the full-suite run;
+provide an approved x64 CPython 3.13 runtime for FastAPI. Do not replace
+`backend/.venv`; create `backend/.venv-phase9` after Python is available.
+Production auth migration additionally requires FastAPI/ingress usage logs, a
+client registry, written owner confirmation, verified account-linking and an
+approved rollback window. Multi-instance replay protection requires either
+approved shared atomic storage or an explicit single-instance deployment
+constraint. The available Codex-managed Python runtime is CPython 3.12.14 x64,
+not the required 3.13 runtime, and was not substituted for the broken project
+environment.
+
+## Requirement-by-requirement completion checklist
+
+| Requirement | Evidence | Status | Blocker / exact next action |
+|---|---|---|---|
+| Preserve current Git state | Branch `feature/floodsafe-2.0`, HEAD `6a1bf0285a030f276aca1e63d3127f97816ad124`; seven documentation-only modifications; no source edits in this continuation. | PASS | None. No history or deployment action occurred. |
+| Express tests | All 17 test files passed separately in sequential Vitest processes: 140 passed, 0 skipped, 0 failed. | PASS | Combined `npm test` remains host resource-blocked: paging-file exhaustion, module-read `EPERM`, and worker `spawn UNKNOWN`. Keep using per-file serial execution or use a host with more available virtual memory. |
+| Express typecheck and production build | Latest separately executed commands exited 0; exact low-memory settings are recorded in the progress document. | PASS | Results predate this docs-only continuation; rerun after source changes. |
+| Frontend tests and production build | Latest run: 23 tests across 10 files; build exited 0. | PASS | Results predate this docs-only continuation; no frontend source changes occurred. |
+| Python 3.13 and FastAPI regression | Existing `backend/.venv` cannot start because its configured WindowsApps Python aliases are zero-byte files. Available trusted Codex runtime is 3.12.14 x64. | BLOCKED | Provide an approved x64 CPython 3.13 runtime. Create separate `backend/.venv-phase9`, install `backend/requirements.txt`, then run `python -m pytest -q` there. Do not replace `backend/.venv`. |
+| Real Express–FastAPI boundary suite | Real integration harness exists, but FastAPI pytest cannot start in this environment. Historical runs are not current proof. | BLOCKED | Run the real integration tests in the recovered Python environment; do not count mocked bridge cases as a substitute. |
+| Express session revocation and role/account checks | Express middleware and introspection re-read current user status/role and check the live refresh-token family; `session-revocation.test.ts` passed within the 140-test result. | PASS | FastAPI’s actual boundary behavior remains unverified until its real integration suite runs. |
+| Legacy authentication migration | Repository inventory shows frontend authentication uses Express, while legacy FastAPI issuance/acceptance, Swagger/CLI/docs, PostgreSQL user administration, and ingestion compatibility remain. | NEEDS APPROVAL | External use is unknown. Obtain production ingress/access logs, client registry, owner confirmations (including IoT/CLI/partners), account-link verification, observation window, and rollback approval before cutover. |
+| Assertion replay protection at deployment scale | Express cache is atomic only within one process, stores at most 5,000 live IDs, and fails closed with 503 when full. Render defines one Express service but no replica count; deployment is unapplied and live topology is unknown. | NEEDS APPROVAL | Constrain deployment to one instance explicitly or approve and implement shared atomic replay storage, then test multi-instance replay. No Redis is configured. |
+| Frontend access-token storage | Refresh uses an httpOnly cookie and CSRF checks; access JWT remains in `localStorage` for FastAPI bearer and socket compatibility. | NEEDS APPROVAL | Accept this documented XSS impact or approve a memory-only/BFF migration and test cross-tab behavior. Browsers without Web Locks have only same-tab refresh coordination. |
+| Migrations and database ownership | PostgreSQL migrations are present; MongoDB owns Phase 2/3 identities and operational entities. No migration rehearsal or live DB schema check ran in this environment. | BLOCKED | Run migration/schema checks with approved isolated PostgreSQL and MongoDB environments before release. |
+| Hosted/browser/load/security validation | Render YAML was parsed locally; no deployment, hosted browser flow, penetration test, or load test was performed. | BLOCKED | Obtain explicit deployment/security-test authorization and perform the documented hosted validation. |
+| Release acceptance | FastAPI regression, live bridge, legacy-auth evidence, replay topology, migration rehearsal and hosted validation remain open. | FAIL | Release is **not accepted**. Resolve the blockers above and rerun the release gate. |
+
+### Current user action required
+
+Provide or approve access to a trusted x64 CPython 3.13 runtime (or its official
+distribution source) so a separate `backend/.venv-phase9` can be created and
+the FastAPI plus real Express–FastAPI tests can run. Separately, arrange access
+to production auth/ingress usage logs and a client registry, and obtain client
+owner confirmation. No approval is requested to change production behavior in
+this continuation.
 
 ## Current Phase 9 follow-up: Python runtime and legacy auth inventory
 

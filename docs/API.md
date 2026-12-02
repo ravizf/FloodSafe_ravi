@@ -8,6 +8,8 @@ All request and response bodies are JSON unless noted. Every endpoint below is i
 
 > FloodSafe is an academic prototype. Demonstration telemetry is synthetic; predictions are `SCENARIO` or `ML-INFERRED`; live weather and gauge adapters use keyless public providers; email and SMS delivery is sandboxed; no emergency-alert gateway is configured.
 
+> Release verification is not accepted: all 140 Express tests passed in per-file serial runs, but the ordinary full-suite run is constrained by host paging resources; FastAPI pytest cannot start the configured Python runtime. See [`TESTING.md`](TESTING.md) and [`FINAL_ACCEPTANCE_REPORT.md`](FINAL_ACCEPTANCE_REPORT.md) for current results.
+
 ---
 
 ## 1. Authentication
@@ -688,9 +690,11 @@ expose stack traces or database messages.
 ### 5.7 Scope
 
 Phase 2 delivered authentication, RBAC, audit logging and the FastAPI bridge.
-Phase 3 operational REST APIs are documented below, and Phase 4 adds the
-Socket.IO events in section 7. Gemini remains planned for Phase 5. The legacy
-`/api` endpoints above remain served by FastAPI until the Phase 6 cutover. See
+Phase 3 operational REST APIs are documented below, Phase 4 Socket.IO events
+are in section 7, and Phase 5 advisory-only Gemini endpoints are implemented.
+Legacy `/api` endpoints remain served by FastAPI during the staged authentication
+migration; legacy login/token/refresh and legacy JWT acceptance remain enabled
+pending dependency evidence and approval. See
 `docs/FLOODSAFE_2.0_PHASE_2.md` and `docs/FLOODSAFE_2.0_PHASE_4.md`.
 # Express Phase 3 APIs
 

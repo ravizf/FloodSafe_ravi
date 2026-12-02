@@ -1,5 +1,15 @@
 # FloodSafe Deployment Notes
 
+## Current validation note (2026-12-02)
+
+`render.yaml` parsed locally as three services and one PostgreSQL database;
+the Express service has `autoDeploy: false`. This validates YAML structure
+only. The Blueprint was not applied, Atlas/PostgreSQL connectivity was not
+tested, actual service instance count is unknown, and no hosted cookie, CSRF,
+CORS, CSP, health, realtime or rollback check has been performed. FastAPI test
+execution remains blocked by the local Python runtime; release acceptance is
+not granted.
+
 This document separates existing deployment configuration from the prepared
 FloodSafe 2.0 topology. No hosted 2.0 deployment has been executed.
 

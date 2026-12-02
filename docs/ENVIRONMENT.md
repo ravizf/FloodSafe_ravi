@@ -1,6 +1,6 @@
 # FloodSafe 2.0 environment reference
 
-Updated: 2026-12-01
+Updated: 2026-12-02
 
 This page is the authoritative reference for environment variables used by the
 three runtimes:
@@ -11,8 +11,10 @@ three runtimes:
 | FastAPI legacy/ML/spatial API | `backend/` | `.env.example` (repository root) |
 | React frontend | `frontend/` | `frontend/.env.example` |
 
-Never commit a populated `.env` file. Only the `.example` templates are tracked,
-and they contain placeholders only. Local `.env` files are git-ignored.
+Never commit a populated `.env` file. Only the `.example` templates are tracked.
+The root template includes known demo-only local seed passwords as well as
+placeholders; replace every seed/default value before using it with a database
+that is reachable by anyone else. Local `.env` files are git-ignored.
 
 ## 1. Express authentication authority (`server/.env`)
 

@@ -3,34 +3,89 @@
 Updated: 2026-12-02
 Branch: `feature/floodsafe-2.0`
 
-## Latest verification update (2026-12-02)
+## Latest verification update (2026-12-02 continuation)
 
-This update supersedes older “latest” counts and environment claims below.
+All **17 Express test files and 140 tests passed** when run one file per
+sequential Vitest process with default fork isolation; there were **0 skipped
+and 0 failed tests**. Command pattern from `server/`:
+`$env:MONGOMS_VERSION='9.0.4'; $env:NODE_OPTIONS='--max-old-space-size=384 --max-semi-space-size=8'; npm.cmd test -- --maxWorkers=1 tests/<file>.test.ts`.
+The loop covered every `server/tests/**/*.test.ts` file individually and exited
+0 for all 17. MongoDB 9.0.4 was selected explicitly to match the installed
+system binary.
 
-- Express: `npm test` passed **140 tests across 17 files** (exit 0), including
-  the added assertion replay-cache capacity test. The full suite was rerun in
-  this continuation and passed with the same count.
-- Express TypeScript `npm run typecheck`: passed (exit 0) using serial
-  low-memory settings (`GOMAXPROCS=1`, `GOGC=20`, `GOMEMLIMIT=1536MiB`).
-- Express production `npm run build`: passed (exit 0), run separately.
-- Frontend: `npm test` passed **23 tests across 10 files** (exit 0), rerun in
-  this continuation.
-- Frontend production build passed (exit 0), with
-  `NODE_OPTIONS=--max-old-space-size=384`.
-- FastAPI: **blocked, not passed**. Exact command from `backend/`:
-  `.\\.venv\\Scripts\\python.exe -m pytest -q`; exit 1 before Python starts:
-  `Unable to create process using '"C:\\me\\code\\floodsafe3\\backend\\.venv\\Scripts\\python.exe" -m pytest -q': The file cannot be accessed by the system.`
-  `pyvenv.cfg` points to zero-byte WindowsApps execution aliases. `uv 0.11.4`
-  had no installed runtimes; 3.13.14 was not in its download manifest. A safe
-  project-local CPython 3.13.12 install attempt failed because DNS could not
-  resolve the official Astral/GitHub download hosts. No runtime/packages were
-  installed, no global settings changed, and the original `.venv` was preserved.
-- Offline `npm audit --offline --json`: **0 vulnerabilities** in server (383
-  dependencies reported) and frontend (358 dependencies reported). Advisory
-  data is local and may be stale.
-- High-confidence secret scan: **0 matches**. Excluded dependency trees,
-  virtual environments, generated bundles, `.env*` and package lockfiles.
-- `git diff --check`: exit 0; only Git’s LF-to-CRLF conversion warnings.
+| Test file | Passed |
+|---|---:|
+| `ai.test.ts` | 12 |
+| `assignment-replset.test.ts` | 3 |
+| `auth.test.ts` | 12 |
+| `bridge.test.ts` | 5 |
+| `cors.test.ts` | 2 |
+| `env.test.ts` | 17 |
+| `error-handler.test.ts` | 3 |
+| `health.test.ts` | 7 |
+| `introspection.test.ts` | 10 |
+| `mongo.test.ts` | 1 |
+| `operations-rbac-matrix.test.ts` | 5 |
+| `operations.test.ts` | 16 |
+| `rbac.test.ts` | 14 |
+| `realtime.test.ts` | 9 |
+| `session-revocation.test.ts` | 13 |
+| `session.test.ts` | 9 |
+| `system.test.ts` | 2 |
+| **Total** | **140** |
+
+The ordinary full-suite run remains **resource-blocked**. Latest exact
+command was `$env:MONGOMS_VERSION='9.0.4'; $env:NODE_OPTIONS='--max-old-space-size=768 --max-semi-space-size=16'; npm.cmd test`.
+It exited 1: 13 suites passed (93 tests), 2 suites failed, and 2 additional
+fork-worker start errors occurred. One suite failed loading `bcrypt.node` with
+`The paging file is too small for this operation to complete`; another failed
+reading `node_modules/parseurl/index.js` with `EPERM`; two worker spawns failed
+with `spawn UNKNOWN` (`errno: -4094`). An earlier thread-pool run had 31 passed
+and 109 automatically skipped tests after database `beforeAll` setup failures;
+there are no explicit `.skip` tests. A targeted test also hit Node WebAssembly
+out-of-memory, and an earlier typecheck attempt hit Go `VirtualAlloc` errno
+1455.
+
+Root-cause checks: MongoMemoryServer selected the installed MongoDB 9.0.4 x64
+system binary; `MONGOMS_VERSION=9.0.4` removed the version-mismatch warning. No
+downloaded MongoDB binary was present in either expected cache path. The x64
+Visual C++ runtime v14.50.35719 is installed; `mongod.exe --version` succeeds.
+A direct, low-memory `MongoMemoryServer.create()` probe created a temp dbpath,
+logged `mongod startup complete`, accepted connections, and stopped cleanly.
+The binary, architecture, runtime loader and temp directory work in isolation;
+no binary/cache or source change was needed. At measurement, Windows reported
+3.33 GB physical memory, 0.45 GB available, 13.33 GB pagefile, 1.60 GB pagefile
+available, and 86% memory load; C: had 23.96 GB free. This confirms resource
+pressure during the one-process suite, while the isolated per-file runs avoid
+it. The exact inner cause of the earlier mongod `fassert()` was not preserved
+in a detailed log and remains unproven.
+
+The earlier 109 skips were Vitest's automatic result for tests whose suite
+`beforeAll` database startup failed; no test was explicitly skipped or changed.
+- Express typecheck from `server/`: passed (exit 0) with
+  `$env:GOMAXPROCS='1'; $env:GOGC='10'; $env:GOMEMLIMIT='768MiB'; $env:NODE_OPTIONS='--max-old-space-size=512 --max-semi-space-size=8'; npm run typecheck`.
+  A preceding attempt failed with Go `VirtualAlloc` error 1455.
+- Express production build from `server/`: passed (exit 0) with
+  `$env:GOMAXPROCS='1'; $env:GOGC='20'; $env:GOMEMLIMIT='768MiB'; $env:NODE_OPTIONS='--max-old-space-size=768 --max-semi-space-size=16'; npm run build`.
+  An earlier launch attempt failed before compilation with
+  `Could not determine Node.js install directory`.
+- Frontend tests from `frontend/`: `$env:NODE_OPTIONS='--max-old-space-size=768 --max-semi-space-size=16'; npm test -- --pool=threads --maxWorkers=1 --reporter=dot` passed **23 tests across 10 files** (exit 0).
+- Frontend production build from `frontend/`: `$env:NODE_OPTIONS='--max-old-space-size=768 --max-semi-space-size=16'; npm run build` passed (exit 0).
+- FastAPI: **blocked, not passed**. From `backend/`,
+  `.\\.venv\\Scripts\\python.exe -m pytest -q` exits 1 before Python starts:
+  `The file cannot be accessed by the system.` The existing venv points to
+  zero-byte WindowsApps aliases. No replacement runtime was installed.
+- Real Express–FastAPI integration: **blocked** because pytest cannot start;
+  source inspection and historical tests are not current integration proof.
+- `npm audit --offline` from `server/` and `frontend/`: **0 vulnerabilities**
+  in each; local advisory data may be stale.
+- High-confidence scan of tracked source/docs and the committed diff found no
+  private keys or provider/GitHub credentials. Local `backend/.env` and
+  `frontend/.env` files exist but are ignored and were not read or staged.
+- `git show --check HEAD` and `git diff --check` passed. Render YAML parsed with
+  `node -e` and the installed `yaml` package:
+  3 services and 1 database; Express `autoDeploy` is false. No hosted behavior
+  was tested.
 - Introspection hardening: the process-local cache now refuses new assertions
   with `503` when all 5,000 slots are occupied by unexpired IDs; live replay
   guards are never evicted. Targeted test: **10 passed**. Key-ring rotation
@@ -52,9 +107,16 @@ This update supersedes older “latest” counts and environment claims below.
   no explicit autoscaling/replica count, and no Redis. It is not deployed; live
   instance count is unknown. Multi-instance replay protection is not solved.
 
-Full release remains **not accepted**: FastAPI regression is blocked in this
-environment; legacy auth retirement and hosted validation remain open. No
-commits, pushes, merges or deployments were made.
+For a single-command Express run, use a machine with more available virtual
+memory or an approved larger pagefile; the safe per-file serial workaround
+passed all tests here. Do not alter system settings without approval. For
+FastAPI, make an approved x64 CPython 3.13 runtime available and use a separate
+`backend/.venv-phase9`.
+
+Full release remains **not accepted**: FastAPI regression and live boundary
+tests are blocked, legacy-auth retirement evidence is incomplete, and hosted
+validation remains open. No Git history or deployment action occurred during
+this continuation.
 
 ## Historical authentication boundary hardening milestone (2026-12-01)
 
@@ -233,6 +295,42 @@ prior 64-test report is historical and is not current verification.
 
 No Git history changes or deployments are authorized. Do not commit, push,
 merge, reset, revert, stash, clean, or switch branches.
+
+## Final completion continuation (2026-12-02)
+
+The worktree was rechecked before this documentation update: branch
+`feature/floodsafe-2.0`, HEAD `6a1bf0285a030f276aca1e63d3127f97816ad124`,
+with seven existing documentation files modified and no source changes. The
+Codex-managed trusted runtime available on this machine is CPython 3.12.14
+x64; it does not meet the Python 3.13 requirement of the broken project venv.
+It was not used to replace or emulate the configured interpreter, and no
+packages were installed. Keep FastAPI and real Express–FastAPI tests blocked
+until an approved x64 CPython 3.13 runtime is available; create a separate
+`backend/.venv-phase9` and leave `backend/.venv` untouched.
+
+The legacy-auth inventory was reviewed. Repository frontend login, registration,
+refresh, `/me`, and logout use Express, but the FastAPI legacy JSON login,
+OAuth2 form token, refresh, logout, legacy JWT verification, PostgreSQL-owned
+admin/security operations, and ingestion key/legacy-token path remain. The
+process-local legacy endpoint counter is not a production usage inventory and
+does not identify clients. Obtain production ingress/access logs, a client
+registry, IoT/CLI/partner owner confirmations, a verified account-link plan,
+observation window, and rollback approval before any auth cutover. External
+client usage remains unknown, not zero.
+
+Replay protection is process-local, atomically consumes at most 5,000 live
+assertion IDs, and returns `503` rather than evicting a live guard at capacity.
+The unapplied Render configuration contains one Express service definition but
+does not set a replica count; actual deployment topology is unknown. A
+multi-instance deployment needs an explicit single-instance restriction or
+approved shared atomic replay storage and multi-instance tests. No Redis or
+other shared store is configured.
+
+The current disposition is **NOT ACCEPTED**. The requirement-by-requirement
+status, exact evidence, and next actions are in
+[`FINAL_ACCEPTANCE_REPORT.md`](FINAL_ACCEPTANCE_REPORT.md). The required
+user/environment action is to provide an approved CPython 3.13 runtime and
+production auth usage evidence; no Git history or deployment action occurred.
 
 ## Earlier release audit (superseded by the hardening section above)
 
